@@ -417,8 +417,23 @@ fun M2NotebookScreen(
         overlays: PageOverlayData? = null,
     ) {
         lastDirtyMs = SystemClock.uptimeMillis()
+        val stampedManifest = if (pageIdToSave != null && canvasSize.width > 100 && canvasSize.height > 100) {
+            val cw = canvasSize.width.toFloat()
+            val ch = canvasSize.height.toFloat()
+            val updatedPages = newManifest.pages.map { p ->
+                if (p.id == pageIdToSave && (p.coordWidth <= 0f || p.coordHeight <= 0f)) {
+                    p.copy(coordWidth = cw, coordHeight = ch)
+                } else p
+            }
+            if (updatedPages != newManifest.pages) newManifest.copy(pages = updatedPages) else newManifest
+        } else {
+            newManifest
+        }
+        if (stampedManifest !== newManifest) {
+            manifest = stampedManifest
+        }
         scope.launch {
-            store.saveManifest(newManifest)
+            store.saveManifest(stampedManifest)
             if (pageIdToSave != null && strokes != null) store.savePageStrokes(pageIdToSave, strokes)
             if (pageIdToSave != null && overlays != null) store.savePageOverlays(pageIdToSave, overlays)
         }
@@ -675,7 +690,7 @@ fun M2NotebookScreen(
     // Debounced 5-minute background Google Drive auto-sync (M3)
     LaunchedEffect(lastDirtyMs, driveSyncState.autoSyncEnabled, driveSyncState.isConnected) {
         if (lastDirtyMs > 0L && driveSyncState.autoSyncEnabled && driveSyncState.isConnected) {
-            delay(5 * 60 * 1000L)
+            delay(2 * 60 * 1000L)
             triggerDriveAction("sync_pdf", interactive = false)
         }
     }
@@ -685,7 +700,7 @@ fun M2NotebookScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP && lastDirtyMs > 0L && driveSyncState.autoSyncEnabled && driveSyncState.isConnected) {
-                triggerDriveAction("sync_only", interactive = false)
+                triggerDriveAction("sync_pdf", interactive = false)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

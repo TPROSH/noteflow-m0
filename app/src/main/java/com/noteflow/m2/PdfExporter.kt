@@ -16,15 +16,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
- * Flattens every page of the notebook (background PDF/image/ruled paper + embedded images +
- * Jetpack Ink strokes + vector shapes + floating images) into a standard laptop-readable PDF.
+ * Aspect-preserving, coordinate-accurate Laptop PDF Exporter.
+ * - Preserves each page's exact recorded canvas coordinate space (coordWidth x coordHeight)
+ *   and uses ContentScale.Fit centering for background PDF/images so ink NEVER shifts or clips.
+ * - Supports annotatedOnly mode so 454-page planners export fast without OOM crashes.
  */
 object PdfExporter {
 
-    private const val PAGE_W = 1200
-    private const val PAGE_H = 1600
+    private const val DEFAULT_W = 1200f
+    private const val DEFAULT_H = 1600f
 
     suspend fun exportNotebookToPdfFile(
         context: Context,
@@ -32,29 +36,67 @@ object PdfExporter {
         store: NotebookStore,
         bitmapCache: PageBitmapCache,
         destFile: File,
+        annotatedOnly: Boolean = manifest.pages.size > 20,
     ): Int = withContext(Dispatchers.IO) {
+        val pagesToExport = if (annotatedOnly) {
+            val annotated = manifest.pages.filter { store.hasPageAnnotations(it.id) }
+            if (annotated.isNotEmpty()) {
+                annotated
+            } else {
+                listOfNotNull(manifest.pages.getOrNull(manifest.activePageIndex) ?: manifest.pages.firstOrNull())
+            }
+        } else {
+            manifest.pages
+        }
+
         val pdfDocument = PdfDocument()
         val strokeRenderer = CanvasStrokeRenderer.create()
-        val identityMatrix = Matrix()
 
         try {
-            manifest.pages.forEachIndexed { index, page ->
-                val pageInfo = PdfDocument.PageInfo.Builder(PAGE_W, PAGE_H, index + 1).create()
-                val pdfPage = pdfDocument.startPage(pageInfo)
-                val canvas = pdfPage.canvas
-
-                // 1. Background (light laptop-readable paper / PDF / image page)
-                val bgPaint = Paint().apply { color = android.graphics.Color.WHITE }
-                canvas.drawRect(0f, 0f, PAGE_W.toFloat(), PAGE_H.toFloat(), bgPaint)
-
+            pagesToExport.forEachIndexed { exportIndex, page ->
                 val rendered = runCatching {
-                    bitmapCache.renderFullPage(page)
+                    bitmapCache.renderFullPage(page, maxLongEdgePx = 1600)
                 }.getOrNull()
                 val bmp = rendered?.bitmap
 
+                // Determine exact page coordinate space matching how the user wrote on screen
+                val logicalW = when {
+                    page.coordWidth > 100f -> page.coordWidth
+                    bmp != null && !bmp.isRecycled -> bmp.width.toFloat()
+                    else -> DEFAULT_W
+                }
+                val logicalH = when {
+                    page.coordHeight > 100f -> page.coordHeight
+                    bmp != null && !bmp.isRecycled -> bmp.height.toFloat()
+                    else -> DEFAULT_H
+                }
+
+                // Scale cleanly to standard laptop PDF resolution (long edge <= 1400pt) preserving exact aspect ratio
+                val exportScale = min(1f, 1400f / maxOf(logicalW, logicalH))
+                val pdfW = (logicalW * exportScale).roundToInt().coerceAtLeast(300)
+                val pdfH = (logicalH * exportScale).roundToInt().coerceAtLeast(300)
+
+                val pageInfo = PdfDocument.PageInfo.Builder(pdfW, pdfH, exportIndex + 1).create()
+                val pdfPage = pdfDocument.startPage(pageInfo)
+                val canvas = pdfPage.canvas
+
+                // 1. White paper base
+                val bgPaint = Paint().apply { color = android.graphics.Color.WHITE }
+                canvas.drawRect(0f, 0f, pdfW.toFloat(), pdfH.toFloat(), bgPaint)
+
+                // Apply uniform coordinate-to-PDF transform so background + ink + shapes + images align 1:1
+                canvas.save()
+                canvas.scale(exportScale, exportScale)
+
+                // 2. Background PDF / Image rendered with ContentScale.Fit (zero stretching!)
                 if (bmp != null && !bmp.isRecycled) {
+                    val fitScale = min(logicalW / bmp.width.toFloat(), logicalH / bmp.height.toFloat())
+                    val drawW = bmp.width * fitScale
+                    val drawH = bmp.height * fitScale
+                    val offsetX = (logicalW - drawW) / 2f
+                    val offsetY = (logicalH - drawH) / 2f
                     val srcRect = Rect(0, 0, bmp.width, bmp.height)
-                    val dstRect = RectF(0f, 0f, PAGE_W.toFloat(), PAGE_H.toFloat())
+                    val dstRect = RectF(offsetX, offsetY, offsetX + drawW, offsetY + drawH)
                     canvas.drawBitmap(bmp, srcRect, dstRect, Paint(Paint.FILTER_BITMAP_FLAG))
                 } else if (page.kind == PageKind.BLANK_RULED) {
                     val linePaint = Paint().apply {
@@ -62,21 +104,22 @@ object PdfExporter {
                         strokeWidth = 1.5f
                     }
                     var y = 110f
-                    while (y < PAGE_H - 60f) {
-                        canvas.drawLine(60f, y, PAGE_W - 60f, y, linePaint)
+                    while (y < logicalH - 60f) {
+                        canvas.drawLine(60f, y, logicalW - 60f, y, linePaint)
                         y += 48f
                     }
                 }
 
                 val overlays = store.loadPageOverlays(page.id)
                 val strokes = store.loadPageStrokes(page.id)
+                val identityMatrix = Matrix()
 
-                // 2. Embedded background images
+                // 3. Embedded background images
                 overlays.images.filter { it.isEmbeddedInBackground }.forEach { img ->
                     drawOverlayImage(canvas, store, img)
                 }
 
-                // 3. Finalized Jetpack Ink strokes + Chiseled Calligraphy Nib strokes
+                // 4. Finalized Jetpack Ink strokes + Chiseled Calligraphy Nib strokes
                 strokes.forEach { stroke ->
                     canvas.save()
                     if (CalligraphyNibRenderer.isCalligraphyStroke(stroke)) {
@@ -91,23 +134,24 @@ object PdfExporter {
                     canvas.restore()
                 }
 
-                // 4. Vector shapes
+                // 5. Vector shapes
                 overlays.shapes.forEach { shape ->
                     drawCanvasShape(canvas, shape)
                 }
 
-                // 5. Floating foreground images
+                // 6. Floating foreground images
                 overlays.images.filterNot { it.isEmbeddedInBackground }.forEach { img ->
                     drawOverlayImage(canvas, store, img)
                 }
 
+                canvas.restore()
                 pdfDocument.finishPage(pdfPage)
             }
 
             FileOutputStream(destFile).use { fos ->
                 pdfDocument.writeTo(fos)
             }
-            manifest.pages.size
+            pagesToExport.size
         } finally {
             pdfDocument.close()
         }
@@ -119,10 +163,11 @@ object PdfExporter {
         store: NotebookStore,
         bitmapCache: PageBitmapCache,
         destUri: Uri,
+        annotatedOnly: Boolean = false,
     ): Int = withContext(Dispatchers.IO) {
         val tempPdf = File(context.cacheDir, "export_${System.currentTimeMillis()}.pdf")
         try {
-            val pages = exportNotebookToPdfFile(context, manifest, store, bitmapCache, tempPdf)
+            val pages = exportNotebookToPdfFile(context, manifest, store, bitmapCache, tempPdf, annotatedOnly)
             context.contentResolver.openOutputStream(destUri)?.use { out ->
                 tempPdf.inputStream().use { input -> input.copyTo(out) }
             } ?: error("Unable to open PDF export destination")

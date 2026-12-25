@@ -144,7 +144,7 @@ class DriveSyncManager(private val context: Context) {
             // 2. Optionally flatten and upload laptop-readable PDF to Noteflow/Exports/
             if (alsoExportPdf) {
                 val exportsFolderId = findOrCreateFolder(accessToken, EXPORTS_SUBFOLDER, parentId = rootFolderId)
-                PdfExporter.exportNotebookToPdfFile(context, manifest, store, bitmapCache, tempPdf)
+                PdfExporter.exportNotebookToPdfFile(context, manifest, store, bitmapCache, tempPdf, annotatedOnly = manifest.pages.size > 20)
                 uploadOrUpdateFile(
                     accessToken = accessToken,
                     folderId = exportsFolderId,
@@ -260,6 +260,7 @@ class DriveSyncManager(private val context: Context) {
             doOutput = true
             setRequestProperty("Authorization", "Bearer $accessToken")
             setRequestProperty("Content-Type", "multipart/related; boundary=$boundary")
+            setChunkedStreamingMode(64 * 1024)
         }
 
         val metadata = JSONObject().apply {

@@ -21,6 +21,8 @@ data class NotebookPage(
     val rotationDegrees: Int = 0,
     val bookmarked: Boolean = false,
     val label: String = "Ruled Page",
+    val coordWidth: Float = 0f,
+    val coordHeight: Float = 0f,
 )
 
 @Serializable

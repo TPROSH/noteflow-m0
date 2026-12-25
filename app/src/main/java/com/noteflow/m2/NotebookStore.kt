@@ -22,6 +22,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.Collections
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -29,10 +30,15 @@ import java.util.zip.ZipOutputStream
 class NotebookStore(private val context: Context) {
 
     private val rootDir = File(context.filesDir, "notebook_m2").apply { mkdirs() }
-    val assetsDir = File(rootDir, "assets").apply { mkdirs() }
-    private val strokesDir = File(rootDir, "strokes").apply { mkdirs() }
-    private val overlaysDir = File(rootDir, "overlays").apply { mkdirs() }
-    private val manifestFile = File(rootDir, "notebook.json")
+    val assetsDir: File get() = File(rootDir, "assets").apply { mkdirs() }
+    private val strokesDir: File get() = File(rootDir, "strokes").apply { mkdirs() }
+    private val overlaysDir: File get() = File(rootDir, "overlays").apply { mkdirs() }
+    private val quarantineDir: File get() = File(context.filesDir, "corrupt_quarantine").apply { mkdirs() }
+    private val manifestFile: File get() = File(rootDir, "notebook.json")
+    private val manifestBackupFile: File get() = File(rootDir, "notebook.json.bak")
+
+    // Tracks pages that failed to parse so we NEVER silently overwrite their quarantined originals
+    private val quarantinedPages: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -53,22 +59,62 @@ class NotebookStore(private val context: Context) {
         SerializedStockBrush.PRESSURE_PEN -> StockBrushes.pressurePen()
     }
 
-    suspend fun loadManifest(): NotebookManifest = withContext(Dispatchers.IO) {
-        if (!manifestFile.exists()) return@withContext NotebookManifest()
+    private fun quarantineFile(file: File, tag: String) {
         runCatching {
-            val loaded = json.decodeFromString<NotebookManifest>(manifestFile.readText())
-            if (loaded.pages.isEmpty()) NotebookManifest() else loaded
-        }.getOrElse { NotebookManifest() }
+            if (file.exists()) {
+                val dest = File(quarantineDir, "${tag}_${System.currentTimeMillis()}_${file.name}")
+                file.copyTo(dest, overwrite = true)
+            }
+        }
+    }
+
+    suspend fun loadManifest(): NotebookManifest = withContext(Dispatchers.IO) {
+        if (manifestFile.exists()) {
+            val primary = runCatching {
+                val loaded = json.decodeFromString<NotebookManifest>(manifestFile.readText())
+                if (loaded.pages.isEmpty()) null else loaded
+            }.getOrNull()
+            if (primary != null) return@withContext primary
+            quarantineFile(manifestFile, "manifest")
+        }
+        // Automatic recovery from rolling .bak if primary notebook.json was corrupted
+        if (manifestBackupFile.exists()) {
+            val recovered = runCatching {
+                val loaded = json.decodeFromString<NotebookManifest>(manifestBackupFile.readText())
+                if (loaded.pages.isEmpty()) null else loaded
+            }.getOrNull()
+            if (recovered != null) return@withContext recovered
+        }
+        NotebookManifest()
     }
 
     suspend fun saveManifest(manifest: NotebookManifest) = withContext(Dispatchers.IO) {
+        if (manifestFile.exists()) {
+            runCatching { manifestFile.copyTo(manifestBackupFile, overwrite = true) }
+        }
         val tmp = File(rootDir, "notebook.json.tmp")
         tmp.writeText(json.encodeToString(manifest))
-        tmp.renameTo(manifestFile)
+        if (!tmp.renameTo(manifestFile)) {
+            tmp.copyTo(manifestFile, overwrite = true)
+            tmp.delete()
+        }
+    }
+
+    fun hasPageAnnotations(pageId: String): Boolean {
+        val sf = File(strokesDir, "$pageId.json")
+        if (sf.exists() && sf.length() > 4L) return true
+        val of = File(overlaysDir, "$pageId.json")
+        if (of.exists() && of.length() > 28L) return true
+        return false
     }
 
     suspend fun savePageStrokes(pageId: String, strokes: List<Stroke>) = withContext(Dispatchers.IO) {
         val target = File(strokesDir, "$pageId.json")
+        if (quarantinedPages.contains("strokes:$pageId") && target.exists()) {
+            // Preserve quarantined original before writing user's new strokes
+            quarantineFile(target, "presave_strokes_$pageId")
+            quarantinedPages.remove("strokes:$pageId")
+        }
         if (strokes.isEmpty()) {
             if (target.exists()) target.delete()
             return@withContext
@@ -90,7 +136,10 @@ class NotebookStore(private val context: Context) {
         }
         val tmp = File(strokesDir, "$pageId.json.tmp")
         tmp.writeText(json.encodeToString(records))
-        tmp.renameTo(target)
+        if (!tmp.renameTo(target)) {
+            tmp.copyTo(target, overwrite = true)
+            tmp.delete()
+        }
     }
 
     suspend fun loadPageStrokes(pageId: String): List<Stroke> = withContext(Dispatchers.IO) {
@@ -107,24 +156,35 @@ class NotebookStore(private val context: Context) {
                     val brush = Brush.createWithComposeColor(
                         family = enumToStockBrush(rec.stockBrush),
                         color = Color(android.graphics.Color.toArgb(rec.colorLong)),
-                        size = rec.size.coerceIn(1f, 80f),
-                        epsilon = rec.epsilon.coerceIn(0.01f, rec.size.coerceAtLeast(0.1f)),
+                        size = rec.size,
+                        epsilon = rec.epsilon,
                     )
                     Stroke(brush = brush, inputs = inputs)
                 }.getOrNull()
             }
-        }.getOrElse { emptyList() }
+        }.getOrElse {
+            quarantinedPages.add("strokes:$pageId")
+            quarantineFile(target, "corrupt_strokes_$pageId")
+            emptyList()
+        }
     }
 
-    suspend fun savePageOverlays(pageId: String, data: PageOverlayData) = withContext(Dispatchers.IO) {
+    suspend fun savePageOverlays(pageId: String, overlays: PageOverlayData) = withContext(Dispatchers.IO) {
         val target = File(overlaysDir, "$pageId.json")
-        if (data.shapes.isEmpty() && data.images.isEmpty()) {
+        if (quarantinedPages.contains("overlays:$pageId") && target.exists()) {
+            quarantineFile(target, "presave_overlays_$pageId")
+            quarantinedPages.remove("overlays:$pageId")
+        }
+        if (overlays.shapes.isEmpty() && overlays.images.isEmpty()) {
             if (target.exists()) target.delete()
             return@withContext
         }
         val tmp = File(overlaysDir, "$pageId.json.tmp")
-        tmp.writeText(json.encodeToString(data))
-        tmp.renameTo(target)
+        tmp.writeText(json.encodeToString(overlays))
+        if (!tmp.renameTo(target)) {
+            tmp.copyTo(target, overwrite = true)
+            tmp.delete()
+        }
     }
 
     suspend fun loadPageOverlays(pageId: String): PageOverlayData = withContext(Dispatchers.IO) {
@@ -132,7 +192,11 @@ class NotebookStore(private val context: Context) {
         if (!target.exists()) return@withContext PageOverlayData()
         runCatching {
             json.decodeFromString<PageOverlayData>(target.readText())
-        }.getOrElse { PageOverlayData() }
+        }.getOrElse {
+            quarantinedPages.add("overlays:$pageId")
+            quarantineFile(target, "corrupt_overlays_$pageId")
+            PageOverlayData()
+        }
     }
 
     suspend fun copyPageData(fromPageId: String, toPageId: String) = withContext(Dispatchers.IO) {
@@ -154,7 +218,7 @@ class NotebookStore(private val context: Context) {
         context.contentResolver.openOutputStream(destUri)?.use { rawOut ->
             ZipOutputStream(BufferedOutputStream(rawOut)).use { zos ->
                 rootDir.walkTopDown()
-                    .filter { it.isFile && !it.name.endsWith(".tmp") }
+                    .filter { it.isFile && !it.name.endsWith(".tmp") && !it.name.endsWith(".bak") }
                     .forEach { file ->
                         val relPath = file.relativeTo(rootDir).path.replace(File.separatorChar, '/')
                         zos.putNextEntry(ZipEntry(relPath))
@@ -167,48 +231,12 @@ class NotebookStore(private val context: Context) {
         fileCount
     }
 
-    suspend fun restoreBackupZip(srcUri: Uri): NotebookManifest = withContext(Dispatchers.IO) {
-        val stagingDir = File(context.cacheDir, "restore_staging_${System.currentTimeMillis()}").apply { mkdirs() }
-        try {
-            val canonicalStaging = stagingDir.canonicalPath + File.separator
-            context.contentResolver.openInputStream(srcUri)?.use { rawIn ->
-                ZipInputStream(BufferedInputStream(rawIn)).use { zis ->
-                    var entry = zis.nextEntry
-                    while (entry != null) {
-                        if (!entry.isDirectory) {
-                            val outFile = File(stagingDir, entry.name)
-                            if (!outFile.canonicalPath.startsWith(canonicalStaging)) {
-                                error("Unsafe zip entry: ${entry.name}")
-                            }
-                            outFile.parentFile?.mkdirs()
-                            FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
-                        }
-                        zis.closeEntry()
-                        entry = zis.nextEntry
-                    }
-                }
-            } ?: error("Unable to read selected backup zip")
-
-            val restoredManifestFile = File(stagingDir, "notebook.json")
-            if (!restoredManifestFile.exists()) error("Invalid backup: missing notebook.json")
-
-            rootDir.listFiles()?.forEach { it.deleteRecursively() }
-            stagingDir.copyRecursively(rootDir, overwrite = true)
-            assetsDir.mkdirs()
-            strokesDir.mkdirs()
-            overlaysDir.mkdirs()
-            loadManifest()
-        } finally {
-            stagingDir.deleteRecursively()
-        }
-    }
-
     suspend fun exportBackupZipToFile(destFile: File): Int = withContext(Dispatchers.IO) {
         var fileCount = 0
         FileOutputStream(destFile).use { rawOut ->
             ZipOutputStream(BufferedOutputStream(rawOut)).use { zos ->
                 rootDir.walkTopDown()
-                    .filter { it.isFile && !it.name.endsWith(".tmp") }
+                    .filter { it.isFile && !it.name.endsWith(".tmp") && !it.name.endsWith(".bak") }
                     .forEach { file ->
                         val relPath = file.relativeTo(rootDir).path.replace(File.separatorChar, '/')
                         zos.putNextEntry(ZipEntry(relPath))
@@ -221,8 +249,27 @@ class NotebookStore(private val context: Context) {
         fileCount
     }
 
+    suspend fun restoreBackupZip(srcUri: Uri): NotebookManifest = withContext(Dispatchers.IO) {
+        val tempZip = File(context.cacheDir, "restore_uri_${System.currentTimeMillis()}.zip")
+        try {
+            context.contentResolver.openInputStream(srcUri)?.use { input ->
+                FileOutputStream(tempZip).use { out -> input.copyTo(out) }
+            } ?: error("Unable to read selected backup zip")
+            restoreBackupZipFromFile(tempZip)
+        } finally {
+            tempZip.delete()
+        }
+    }
+
+    /**
+     * Atomic, rollback-safe restore: validates the extracted staging directory FIRST,
+     * moves current notes to a safety rollback folder, swaps staging into place, and
+     * rolls back cleanly if anything fails — current notes are NEVER wiped mid-restore.
+     */
     suspend fun restoreBackupZipFromFile(srcFile: File): NotebookManifest = withContext(Dispatchers.IO) {
-        val stagingDir = File(context.cacheDir, "restore_drive_${System.currentTimeMillis()}").apply { mkdirs() }
+        val ts = System.currentTimeMillis()
+        val stagingDir = File(context.filesDir, "restore_staging_$ts").apply { mkdirs() }
+        val rollbackDir = File(context.filesDir, "notebook_m2_rollback_$ts")
         try {
             val canonicalStaging = stagingDir.canonicalPath + File.separator
             FileInputStream(srcFile).use { rawIn ->
@@ -243,17 +290,36 @@ class NotebookStore(private val context: Context) {
                 }
             }
 
-            val restoredManifestFile = File(stagingDir, "notebook.json")
-            if (!restoredManifestFile.exists()) error("Invalid Drive backup: missing notebook.json")
+            // Validate manifest BEFORE touching live notes!
+            val stagedManifestFile = File(stagingDir, "notebook.json")
+            if (!stagedManifestFile.exists()) error("Invalid backup: missing notebook.json")
+            val validated = json.decodeFromString<NotebookManifest>(stagedManifestFile.readText())
+            if (validated.pages.isEmpty()) error("Invalid backup: notebook has 0 pages")
 
-            rootDir.listFiles()?.forEach { it.deleteRecursively() }
-            stagingDir.copyRecursively(rootDir, overwrite = true)
-            assetsDir.mkdirs()
-            strokesDir.mkdirs()
-            overlaysDir.mkdirs()
-            loadManifest()
-        } finally {
+            // Ensure required subdirectories exist in staging
+            File(stagingDir, "assets").mkdirs()
+            File(stagingDir, "strokes").mkdirs()
+            File(stagingDir, "overlays").mkdirs()
+
+            // Atomic directory swap with rollback protection
+            val movedOld = if (rootDir.exists()) rootDir.renameTo(rollbackDir) else true
+            if (!movedOld) error("Could not safeguard current notebook before restore")
+
+            if (!stagingDir.renameTo(rootDir)) {
+                // Roll back immediately!
+                rollbackDir.renameTo(rootDir)
+                error("Could not activate restored notebook; previous notes preserved")
+            }
+
+            rollbackDir.deleteRecursively()
+            quarantinedPages.clear()
+            validated
+        } catch (t: Throwable) {
             stagingDir.deleteRecursively()
+            if (!rootDir.exists() && rollbackDir.exists()) {
+                rollbackDir.renameTo(rootDir)
+            }
+            throw t
         }
     }
 }
