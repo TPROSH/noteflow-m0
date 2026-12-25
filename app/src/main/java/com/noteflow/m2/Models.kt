@@ -10,6 +10,7 @@ enum class PageKind {
     BLANK_RULED,
     PDF_PAGE,
     IMAGE_PAGE,
+    TEMPLATE_PAGE,
 }
 
 @Serializable
@@ -32,6 +33,7 @@ data class NotebookManifest(
     val darkMode: Boolean = true,
     val invertPdfInDarkMode: Boolean = true,
     val pages: List<NotebookPage> = listOf(NotebookPage()),
+    val defaultTemplateId: String = "ruled_default",
 )
 
 enum class InsertPlacement(val label: String) {

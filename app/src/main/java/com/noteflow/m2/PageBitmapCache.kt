@@ -65,6 +65,19 @@ class PageBitmapCache(private val store: NotebookStore) {
         when (page.kind) {
             PageKind.BLANK_RULED -> LoadedPageRender(null, 0, 0, emptyList())
 
+            PageKind.TEMPLATE_PAGE -> {
+                val assetPath = page.sourceAssetName ?: return@withContext LoadedPageRender(null, 0, 0, emptyList())
+                val key = "tpl:$assetPath:$maxLongEdgePx"
+                mainCache.get(key)?.let { cached ->
+                    if (!cached.isRecycled) {
+                        return@withContext LoadedPageRender(cached, cached.width, cached.height, emptyList())
+                    }
+                }
+                val bmp = PageTemplateCatalog.decodeAssetBitmap(store.appContext, assetPath, sampleSize = 1)
+                if (bmp != null) mainCache.put(key, bmp)
+                LoadedPageRender(bmp, bmp?.width ?: 0, bmp?.height ?: 0, emptyList())
+            }
+
             PageKind.IMAGE_PAGE -> {
                 val asset = page.sourceAssetName ?: return@withContext LoadedPageRender(null, 0, 0, emptyList())
                 val key = "img:$asset:$maxLongEdgePx"
@@ -141,6 +154,14 @@ class PageBitmapCache(private val store: NotebookStore) {
         withContext(Dispatchers.IO) {
             when (page.kind) {
                 PageKind.BLANK_RULED -> null
+                PageKind.TEMPLATE_PAGE -> {
+                    val assetPath = page.sourceAssetName ?: return@withContext null
+                    val key = "thumb_tpl:$assetPath"
+                    thumbCache.get(key)?.let { if (!it.isRecycled) return@withContext it }
+                    val bmp = PageTemplateCatalog.decodeAssetBitmap(store.appContext, assetPath, sampleSize = 4)
+                    if (bmp != null) thumbCache.put(key, bmp)
+                    bmp
+                }
                 PageKind.IMAGE_PAGE -> {
                     val asset = page.sourceAssetName ?: return@withContext null
                     val key = "thumb_img:$asset"

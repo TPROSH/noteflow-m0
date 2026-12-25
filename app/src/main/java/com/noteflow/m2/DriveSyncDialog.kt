@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDone
@@ -46,7 +47,7 @@ fun DriveSyncDialog(
         Surface(
             shape = RoundedCornerShape(22.dp),
             tonalElevation = 10.dp,
-            modifier = Modifier.width(420.dp),
+            modifier = Modifier.fillMaxWidth(0.94f).widthIn(max = 440.dp),
         ) {
             Column(
                 modifier = Modifier.padding(20.dp),
@@ -62,7 +63,7 @@ fun DriveSyncDialog(
                         tint = if (state.isConnected) Color(0xFF39FF14) else MaterialTheme.colorScheme.primary,
                     )
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Google Drive Sync (M3)", style = MaterialTheme.typography.titleMedium)
+                        Text("Google Drive Sync", style = MaterialTheme.typography.titleMedium)
                         Text(
                             text = "Last sync: ${state.lastSyncTimeText}",
                             style = MaterialTheme.typography.labelSmall,
@@ -75,7 +76,7 @@ fun DriveSyncDialog(
                 }
 
                 Text(
-                    text = "Folder layout: Drive / Noteflow / Notebooks (.noteflow.zip) & Exports (laptop-readable .pdf)",
+                    text = "Single Drive folder: Student Notes / Exports (your folders & PDFs) & Notebooks (editable backups)",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

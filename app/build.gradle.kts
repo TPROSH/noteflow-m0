@@ -13,8 +13,8 @@ android {
         applicationId = "com.noteflow.m2"
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
-        versionName = "1.2.1"
+        versionCode = 13
+        versionName = "1.3.0"
     }
 
     signingConfigs {

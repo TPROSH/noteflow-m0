@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Functions
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.activity.result.IntentSenderRequest
@@ -214,6 +215,7 @@ fun M2NotebookScreen(
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showRecolorDialog by remember { mutableStateOf(false) }
     var showThicknessDialog by remember { mutableStateOf(false) }
+    var showDefaultTemplateDialog by remember { mutableStateOf(false) }
     var selectionClipboard by remember { mutableStateOf(SelectionClipboard()) }
     var isLaserPenDown by remember { mutableStateOf(false) }
 
@@ -338,6 +340,47 @@ fun M2NotebookScreen(
         strokesByPage = mapOf(firstPageId to store.loadPageStrokes(firstPageId))
         overlaysByPage = mapOf(firstPageId to store.loadPageOverlays(firstPageId))
         isInitialized = true
+    }
+
+    // Automatic background Knowledge Graph & Search auto-indexer (debounced 2.5s after edits)
+    LaunchedEffect(lastDirtyMs, manifest.activePageIndex) {
+        if (lastDirtyMs <= 0L || !isInitialized) return@LaunchedEffect
+        kotlinx.coroutines.delay(2500L)
+        val page = manifest.pages.getOrNull(manifest.activePageIndex) ?: return@LaunchedEffect
+        val pageStrokes = strokesByPage[page.id].orEmpty()
+        val pageOv = overlaysByPage[page.id] ?: PageOverlayData()
+        if (pageStrokes.isEmpty() && pageOv.textItems.isEmpty() && pageOv.shapes.isEmpty()) return@LaunchedEffect
+        runCatching {
+            val existing = searchDb.getPage(page.id)
+            val scan = ocrEngine.analyzePageInk(pageStrokes, pageOv.shapes)
+            val overlayText = pageOv.textItems.joinToString("\n") { it.text }.trim()
+            val overlayLatex = pageOv.textItems.mapNotNull { it.latexSource.takeIf { s -> s.isNotBlank() } }.joinToString("\n").trim()
+            val mergedText = listOfNotNull(
+                overlayText.takeIf { it.isNotBlank() },
+                existing?.recognizedText?.takeIf { it.isNotBlank() && !it.startsWith("Detected ") },
+                scan.summaryText.takeIf { overlayText.isBlank() && existing?.recognizedText.isNullOrBlank() },
+            ).distinct().joinToString("\n")
+            val mergedLatex = listOfNotNull(
+                overlayLatex.takeIf { it.isNotBlank() },
+                existing?.latexEquations?.takeIf { it.isNotBlank() },
+                scan.latexCandidate.takeIf { overlayLatex.isBlank() && existing?.latexEquations.isNullOrBlank() },
+            ).distinct().joinToString("\n")
+            val tags = (existing?.tags.orEmpty() + OfflineOcrEngine.extractTags(mergedText)).distinct()
+            val links = (existing?.backlinks.orEmpty() + OfflineOcrEngine.extractBacklinks(mergedText)).distinct()
+            searchDb.upsertPage(
+                PageIndexRecord(
+                    pageId = page.id,
+                    pageNumber = manifest.activePageIndex + 1,
+                    title = existing?.title?.ifBlank { page.label } ?: page.label,
+                    recognizedText = mergedText,
+                    latexEquations = mergedLatex,
+                    tags = tags,
+                    backlinks = links,
+                    updatedAtMs = System.currentTimeMillis(),
+                ),
+            )
+            graphRefreshNonce++
+        }
     }
 
     val activePage = manifest.pages.getOrElse(manifest.activePageIndex) { manifest.pages.first() }
@@ -605,7 +648,7 @@ fun M2NotebookScreen(
                         redoStack = emptyList()
                         clearSelection()
                         manifest = restored
-                        "Restored notebook from Drive/Noteflow/Notebooks"
+                        "Restored notebook from Drive/Student Notes/Notebooks"
                     }
                     "sync_only" -> driveSyncManager.syncNotebookAndPdfToDrive(token, manifest, store, bitmapCache, alsoExportPdf = false, folderPathSegments = folderPathSegments, notebookTitleOverride = notebookTitle).also { onNotebookSynced() }
                     else -> driveSyncManager.syncNotebookAndPdfToDrive(token, manifest, store, bitmapCache, alsoExportPdf = true, folderPathSegments = folderPathSegments, notebookTitleOverride = notebookTitle).also { onNotebookSynced() }
@@ -1142,6 +1185,16 @@ fun M2NotebookScreen(
                             enabled = manifest.activePageIndex < manifest.pages.size - 1,
                         ) { Text("Next") }
 
+                        // 1-Tap '+' Add New Page using this notebook's Default Page Template
+                        IconButton(
+                            onClick = {
+                                val newPage = PageTemplateCatalog.createPageForTemplate(manifest.defaultTemplateId)
+                                insertPagesAtPlacement(listOf(newPage))
+                            },
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "Add Page (Default Template)")
+                        }
+
                         // Overflow Menu
                         Box {
                             IconButton(onClick = { showOverflowMenu = true }) {
@@ -1151,6 +1204,14 @@ fun M2NotebookScreen(
                                 expanded = showOverflowMenu,
                                 onDismissRequest = { showOverflowMenu = false },
                             ) {
+                                DropdownMenuItem(
+                                    text = { Text("Default Page Template") },
+                                    leadingIcon = { Icon(Icons.Default.Description, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showDefaultTemplateDialog = true
+                                    },
+                                )
                                 DropdownMenuItem(
                                     text = { Text("Import PDF") },
                                     leadingIcon = { Icon(Icons.Default.PictureAsPdf, contentDescription = null) },
@@ -2759,6 +2820,40 @@ fun M2NotebookScreen(
                 )
             }
 
+                        if (showDefaultTemplateDialog) {
+                DefaultTemplatePickerDialog(
+                    currentTemplateId = manifest.defaultTemplateId,
+                    showApplyToCurrentPageOption = true,
+                    onConfirm = { tplId, applyToCurrent ->
+                        val spec = PageTemplateCatalog.byId(tplId)
+                        val updatedPages = if (applyToCurrent) {
+                            manifest.pages.mapIndexed { idx, p ->
+                                if (idx == manifest.activePageIndex) {
+                                    if (spec.assetPath == null) {
+                                        p.copy(kind = PageKind.BLANK_RULED, sourceAssetName = null, label = "Ruled Page")
+                                    } else {
+                                        p.copy(kind = PageKind.TEMPLATE_PAGE, sourceAssetName = spec.assetPath, label = spec.name)
+                                    }
+                                } else p
+                            }
+                        } else {
+                            manifest.pages
+                        }
+                        val nextManifest = manifest.copy(
+                            defaultTemplateId = tplId,
+                            pages = updatedPages,
+                        )
+                        manifest = nextManifest
+                        persistState(nextManifest)
+                        showDefaultTemplateDialog = false
+                        scope.launch {
+                            snackbarHostState.showSnackbar("Default template set to '${spec.name}'")
+                        }
+                    },
+                    onDismiss = { showDefaultTemplateDialog = false },
+                )
+            }
+
                         if (showSearchOcrDialog) {
                 SearchAndOcrDialog(
                     initialTab = searchOcrInitialTab,
@@ -2868,7 +2963,7 @@ fun M2NotebookScreen(
                         persistState(nextManifest)
                     }
                 },
-                onAddBlankPage = { insertPagesAtPlacement(listOf(NotebookPage())) },
+                onAddBlankPage = { insertPagesAtPlacement(listOf(PageTemplateCatalog.createPageForTemplate(manifest.defaultTemplateId))) },
                 onImportPdf = { importPdfLauncher.launch(arrayOf("application/pdf")) },
                 onImportImages = { importImagesAsPagesLauncher.launch(arrayOf("image/*")) },
                 onDuplicatePage = { idx ->

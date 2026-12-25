@@ -28,7 +28,7 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 class NotebookStore(
-    private val context: Context,
+    val appContext: Context,
     val notebookId: String = DEFAULT_NOTEBOOK_ID,
 ) {
 
@@ -37,14 +37,14 @@ class NotebookStore(
     }
 
     private val rootDir: File = if (notebookId == DEFAULT_NOTEBOOK_ID) {
-        File(context.filesDir, "notebook_m2").apply { mkdirs() }
+        File(appContext.filesDir, "notebook_m2").apply { mkdirs() }
     } else {
-        File(File(context.filesDir, "student_notes_notebooks"), notebookId).apply { mkdirs() }
+        File(File(appContext.filesDir, "student_notes_notebooks"), notebookId).apply { mkdirs() }
     }
     val assetsDir: File get() = File(rootDir, "assets").apply { mkdirs() }
     private val strokesDir: File get() = File(rootDir, "strokes").apply { mkdirs() }
     private val overlaysDir: File get() = File(rootDir, "overlays").apply { mkdirs() }
-    private val quarantineDir: File get() = File(context.filesDir, "corrupt_quarantine").apply { mkdirs() }
+    private val quarantineDir: File get() = File(appContext.filesDir, "corrupt_quarantine").apply { mkdirs() }
     private val manifestFile: File get() = File(rootDir, "notebook.json")
     private val manifestBackupFile: File get() = File(rootDir, "notebook.json.bak")
 
@@ -226,7 +226,7 @@ class NotebookStore(
 
     suspend fun exportBackupZip(destUri: Uri): Int = withContext(Dispatchers.IO) {
         var fileCount = 0
-        context.contentResolver.openOutputStream(destUri)?.use { rawOut ->
+        appContext.contentResolver.openOutputStream(destUri)?.use { rawOut ->
             ZipOutputStream(BufferedOutputStream(rawOut)).use { zos ->
                 rootDir.walkTopDown()
                     .filter { it.isFile && !it.name.endsWith(".tmp") && !it.name.endsWith(".bak") }
@@ -261,9 +261,9 @@ class NotebookStore(
     }
 
     suspend fun restoreBackupZip(srcUri: Uri): NotebookManifest = withContext(Dispatchers.IO) {
-        val tempZip = File(context.cacheDir, "restore_uri_${System.currentTimeMillis()}.zip")
+        val tempZip = File(appContext.cacheDir, "restore_uri_${System.currentTimeMillis()}.zip")
         try {
-            context.contentResolver.openInputStream(srcUri)?.use { input ->
+            appContext.contentResolver.openInputStream(srcUri)?.use { input ->
                 FileOutputStream(tempZip).use { out -> input.copyTo(out) }
             } ?: error("Unable to read selected backup zip")
             restoreBackupZipFromFile(tempZip)
@@ -279,8 +279,8 @@ class NotebookStore(
      */
     suspend fun restoreBackupZipFromFile(srcFile: File): NotebookManifest = withContext(Dispatchers.IO) {
         val ts = System.currentTimeMillis()
-        val stagingDir = File(context.filesDir, "restore_staging_$ts").apply { mkdirs() }
-        val rollbackDir = File(context.filesDir, "notebook_m2_rollback_$ts")
+        val stagingDir = File(appContext.filesDir, "restore_staging_$ts").apply { mkdirs() }
+        val rollbackDir = File(appContext.filesDir, "notebook_m2_rollback_$ts")
         try {
             val canonicalStaging = stagingDir.canonicalPath + File.separator
             FileInputStream(srcFile).use { rawIn ->

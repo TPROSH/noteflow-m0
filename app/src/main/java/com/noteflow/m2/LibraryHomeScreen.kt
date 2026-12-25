@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -531,44 +532,82 @@ fun LibraryHomeScreen(
             )
         }
 
-        // --- Dialog: Create Notebook ---
+        // --- Dialog: Create Notebook with Default Page Template Picker ---
         if (showNewNotebookDialog) {
             var title by remember { mutableStateOf("") }
-            AlertDialog(
-                onDismissRequest = { showNewNotebookDialog = false },
-                title = { Text("Create New Notebook") },
-                text = {
-                    OutlinedTextField(
-                        value = title,
-                        onValueChange = { title = it },
-                        label = { Text("Notebook title (e.g., Unit 1 Transformers)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                },
-                confirmButton = {
-                    Button(
-                        enabled = title.isNotBlank(),
-                        onClick = {
-                            scope.launch {
-                                val entry = LibraryNotebookEntry(
-                                    title = title.trim(),
-                                    folderId = currentFolderId,
-                                    isPdfNotebook = false,
-                                )
-                                val nbStore = NotebookStore(context, entry.id)
-                                nbStore.saveManifest(NotebookManifest(title = entry.title))
-                                val next = libraryManifest.copy(notebooks = libraryManifest.notebooks + entry)
-                                libraryStore.saveLibrary(next)
-                                onLibraryChanged(next)
-                                showNewNotebookDialog = false
-                                onOpenNotebook(entry)
-                            }
-                        },
-                    ) { Text("Create & Open") }
-                },
-                dismissButton = { TextButton(onClick = { showNewNotebookDialog = false }) { Text("Cancel") } },
-            )
+            var chosenTemplateId by remember { mutableStateOf(PageTemplateCatalog.DEFAULT_RULED_ID) }
+            Dialog(onDismissRequest = { showNewNotebookDialog = false }) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    tonalElevation = 10.dp,
+                    modifier = Modifier
+                        .fillMaxWidth(0.95f)
+                        .widthIn(max = 580.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text(
+                            text = "Create New Notebook",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        OutlinedTextField(
+                            value = title,
+                            onValueChange = { title = it },
+                            label = { Text("Notebook title (e.g., Unit 1 Transformers)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Text(
+                            text = "Choose Default Page Template (used every time you tap '+'):",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TemplatePickerGrid(
+                            selectedTemplateId = chosenTemplateId,
+                            onSelectTemplate = { chosenTemplateId = it },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp),
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.End,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            TextButton(onClick = { showNewNotebookDialog = false }) { Text("Cancel") }
+                            Spacer(Modifier.width(8.dp))
+                            Button(
+                                enabled = title.isNotBlank(),
+                                onClick = {
+                                    scope.launch {
+                                        val entry = LibraryNotebookEntry(
+                                            title = title.trim(),
+                                            folderId = currentFolderId,
+                                            isPdfNotebook = false,
+                                        )
+                                        val nbStore = NotebookStore(context, entry.id)
+                                        val firstPage = PageTemplateCatalog.createPageForTemplate(chosenTemplateId)
+                                        nbStore.saveManifest(
+                                            NotebookManifest(
+                                                title = entry.title,
+                                                pages = listOf(firstPage),
+                                                defaultTemplateId = chosenTemplateId,
+                                            ),
+                                        )
+                                        val next = libraryManifest.copy(notebooks = libraryManifest.notebooks + entry)
+                                        libraryStore.saveLibrary(next)
+                                        onLibraryChanged(next)
+                                        showNewNotebookDialog = false
+                                        onOpenNotebook(entry)
+                                    }
+                                },
+                            ) { Text("Create & Open") }
+                        }
+                    }
+                }
+            }
         }
 
         // --- Dialog: Color Folder (Uses exact SharedGridSpectrumColorPicker!) ---
