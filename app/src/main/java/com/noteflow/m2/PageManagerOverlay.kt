@@ -21,6 +21,10 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import kotlinx.coroutines.delay
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -116,10 +120,33 @@ fun PageManagerOverlay(
     val gridState = rememberLazyGridState()
     val haptic = LocalHapticFeedback.current
 
-    // Live drag-and-drop state (works with both finger and Moto Pen Pro)
+    // Live drag-and-drop state (works across entire grid with finger & Moto Pen Pro)
     var draggingPageId by remember { mutableStateOf<String?>(null) }
     var dragDelta by remember { mutableStateOf(Offset.Zero) }
     var dragPointerInGrid by remember { mutableStateOf(Offset.Zero) }
+    var gridViewportHeightPx by remember { mutableStateOf(0) }
+    val latestPages by rememberUpdatedState(pages)
+    val latestOnReorderPage by rememberUpdatedState(onReorderPage)
+
+    // Continuous edge auto-scroll while dragging (e.g. dragging Page 16 all the way up to Page 2)
+    LaunchedEffect(draggingPageId) {
+        while (draggingPageId != null) {
+            val h = gridViewportHeightPx.toFloat()
+            if (h > 200f) {
+                val y = dragPointerInGrid.y
+                val edgeZone = 120f
+                val scrollStep = when {
+                    y < edgeZone -> -((edgeZone - y) / edgeZone).coerceIn(0.2f, 1f) * 28f
+                    y > h - edgeZone -> ((y - (h - edgeZone)) / edgeZone).coerceIn(0.2f, 1f) * 28f
+                    else -> 0f
+                }
+                if (scrollStep != 0f) {
+                    gridState.scrollBy(scrollStep)
+                }
+            }
+            delay(16L)
+        }
+    }
 
     val indexedPages = remember(pages, filter) {
         pages.mapIndexed { idx, page -> idx to page }.filter { (_, p) ->
@@ -277,18 +304,20 @@ fun PageManagerOverlay(
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(filter, pages) {
+                        .onSizeChanged { gridViewportHeightPx = it.height }
+                        .pointerInput(filter) {
                             if (filter != PageFilter.ALL) return@pointerInput
                             detectDragGesturesAfterLongPress(
                                 onDragStart = { startOffset ->
+                                    val current = latestPages
                                     val hitItem = gridState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
                                         val left = item.offset.x.toFloat()
                                         val top = item.offset.y.toFloat()
                                         startOffset.x >= left && startOffset.x <= left + item.size.width &&
                                             startOffset.y >= top && startOffset.y <= top + item.size.height
                                     }
-                                    if (hitItem != null && hitItem.index in pages.indices) {
-                                        draggingPageId = pages[hitItem.index].id
+                                    if (hitItem != null && hitItem.index in current.indices) {
+                                        draggingPageId = current[hitItem.index].id
                                         dragDelta = Offset.Zero
                                         dragPointerInGrid = startOffset
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -305,14 +334,20 @@ fun PageManagerOverlay(
                                 onDrag = { change, dragAmount ->
                                     change.consume()
                                     val activeId = draggingPageId ?: return@detectDragGesturesAfterLongPress
+                                    val current = latestPages
                                     dragDelta += dragAmount
                                     dragPointerInGrid += dragAmount
 
-                                    val currentFromIndex = pages.indexOfFirst { it.id == activeId }
+                                    val currentFromIndex = current.indexOfFirst { it.id == activeId }
                                     if (currentFromIndex < 0) return@detectDragGesturesAfterLongPress
 
-                                    // Find hovered item or gap between two pages (e.g. between Page 1 and Page 2)
-                                    val targetItem = gridState.layoutInfo.visibleItemsInfo.minByOrNull { item ->
+                                    // Find the exact grid slot under the pointer so dragging Page 16 -> Page 2 shifts smoothly
+                                    val targetItem = gridState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                                        val left = item.offset.x.toFloat()
+                                        val top = item.offset.y.toFloat()
+                                        dragPointerInGrid.x >= left && dragPointerInGrid.x <= left + item.size.width &&
+                                            dragPointerInGrid.y >= top && dragPointerInGrid.y <= top + item.size.height
+                                    } ?: gridState.layoutInfo.visibleItemsInfo.minByOrNull { item ->
                                         val cx = item.offset.x + item.size.width / 2f
                                         val cy = item.offset.y + item.size.height / 2f
                                         val dx = dragPointerInGrid.x - cx
@@ -320,17 +355,10 @@ fun PageManagerOverlay(
                                         dx * dx + dy * dy
                                     }
 
-                                    if (targetItem != null && targetItem.index in pages.indices) {
-                                        val targetCenterX = targetItem.offset.x + targetItem.size.width / 2f
-                                        val desiredIndex = if (dragPointerInGrid.x < targetCenterX) {
-                                            targetItem.index
-                                        } else {
-                                            (targetItem.index + 1).coerceAtMost(pages.size - 1)
-                                        }
-                                        val clampedTarget = desiredIndex.coerceIn(0, pages.size - 1)
+                                    if (targetItem != null && targetItem.index in current.indices) {
+                                        val clampedTarget = targetItem.index.coerceIn(0, current.size - 1)
                                         if (clampedTarget != currentFromIndex) {
-                                            onReorderPage(currentFromIndex, clampedTarget)
-                                            // Reset local visual offset so the card stays glued under finger/pen
+                                            latestOnReorderPage(currentFromIndex, clampedTarget)
                                             dragDelta = Offset.Zero
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         }

@@ -282,6 +282,71 @@ fun RecolorSelectionDialog(
 }
 
 @Composable
+fun SelectionThicknessDialog(
+    initialThickness: Float,
+    onThicknessChosen: (Float) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var chosen by remember { mutableFloatStateOf(initialThickness.coerceIn(1f, 30f)) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            tonalElevation = 10.dp,
+            modifier = Modifier.width(340.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Selection Thickness", style = MaterialTheme.typography.titleMedium)
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize().padding(horizontal = 24.dp)) {
+                        val y = size.height / 2f
+                        drawLine(
+                            color = Color(0xFF39FF14),
+                            start = Offset(0f, y),
+                            end = Offset(size.width, y),
+                            strokeWidth = chosen.coerceIn(1f, 30f),
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
+
+                ThicknessControlRow(
+                    label = "Thickness",
+                    value = chosen,
+                    range = 1f..30f,
+                    onValueChange = { chosen = it },
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    TextButton(onClick = onDismiss) { Text("Cancel") }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            onThicknessChosen(chosen)
+                            onDismiss()
+                        },
+                    ) { Text("Apply") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun ToolSettingsPopoverOverlay(
     visible: Boolean,
     activeTool: ActiveTool,
@@ -387,12 +452,39 @@ fun ToolSettingsPopoverOverlay(
                                 }
                             }
 
+                            Text(
+                                text = penSettings.brushKind.subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+
                             ThicknessControlRow(
                                 label = "Thickness",
                                 value = penSettings.thickness,
                                 range = 1f..32f,
                                 onValueChange = { onPenSettingsChange(penSettings.copy(thickness = it)) },
                             )
+
+                            if (penSettings.brushKind == PenBrushKind.FOUNTAIN) {
+                                Column {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text("Pressure sensitivity", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                                        Text(
+                                            text = "${(penSettings.pressureSensitivity * 100f).toInt()}%",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Slider(
+                                        value = penSettings.pressureSensitivity,
+                                        onValueChange = { onPenSettingsChange(penSettings.copy(pressureSensitivity = it.coerceIn(0f, 1f))) },
+                                        valueRange = 0f..1f,
+                                    )
+                                }
+                            }
 
                             Column {
                                 Row(

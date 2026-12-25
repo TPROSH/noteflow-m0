@@ -202,4 +202,58 @@ class NotebookStore(private val context: Context) {
             stagingDir.deleteRecursively()
         }
     }
+
+    suspend fun exportBackupZipToFile(destFile: File): Int = withContext(Dispatchers.IO) {
+        var fileCount = 0
+        FileOutputStream(destFile).use { rawOut ->
+            ZipOutputStream(BufferedOutputStream(rawOut)).use { zos ->
+                rootDir.walkTopDown()
+                    .filter { it.isFile && !it.name.endsWith(".tmp") }
+                    .forEach { file ->
+                        val relPath = file.relativeTo(rootDir).path.replace(File.separatorChar, '/')
+                        zos.putNextEntry(ZipEntry(relPath))
+                        FileInputStream(file).use { fis -> fis.copyTo(zos) }
+                        zos.closeEntry()
+                        fileCount++
+                    }
+            }
+        }
+        fileCount
+    }
+
+    suspend fun restoreBackupZipFromFile(srcFile: File): NotebookManifest = withContext(Dispatchers.IO) {
+        val stagingDir = File(context.cacheDir, "restore_drive_${System.currentTimeMillis()}").apply { mkdirs() }
+        try {
+            val canonicalStaging = stagingDir.canonicalPath + File.separator
+            FileInputStream(srcFile).use { rawIn ->
+                ZipInputStream(BufferedInputStream(rawIn)).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        if (!entry.isDirectory) {
+                            val outFile = File(stagingDir, entry.name)
+                            if (!outFile.canonicalPath.startsWith(canonicalStaging)) {
+                                error("Unsafe zip entry: ${entry.name}")
+                            }
+                            outFile.parentFile?.mkdirs()
+                            FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+                }
+            }
+
+            val restoredManifestFile = File(stagingDir, "notebook.json")
+            if (!restoredManifestFile.exists()) error("Invalid Drive backup: missing notebook.json")
+
+            rootDir.listFiles()?.forEach { it.deleteRecursively() }
+            stagingDir.copyRecursively(rootDir, overwrite = true)
+            assetsDir.mkdirs()
+            strokesDir.mkdirs()
+            overlaysDir.mkdirs()
+            loadManifest()
+        } finally {
+            stagingDir.deleteRecursively()
+        }
+    }
 }

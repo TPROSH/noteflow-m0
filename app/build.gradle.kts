@@ -13,8 +13,8 @@ android {
         applicationId = "com.noteflow.m2"
         minSdk = 26
         targetSdk = 36
-        versionCode = 4
-        versionName = "0.3.1-m2.1"
+        versionCode = 5
+        versionName = "0.4.0-m3"
     }
 
     buildTypes {
@@ -63,4 +63,7 @@ dependencies {
     implementation(libs.androidx.ink.strokes)
     implementation(libs.androidx.ink.storage)
     implementation(libs.androidx.input.motionprediction)
+
+    // Google Drive OAuth AuthorizationClient (closed-source Play Services)
+    implementation(libs.play.services.auth)
 }

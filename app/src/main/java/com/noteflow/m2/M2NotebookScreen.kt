@@ -18,6 +18,18 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.Lifecycle
+import androidx.compose.material.icons.filled.LineWeight
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.CloudQueue
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.activity.result.IntentSenderRequest
+import android.app.Activity
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -187,6 +199,24 @@ fun M2NotebookScreen(
     var showGoToPage by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showRecolorDialog by remember { mutableStateOf(false) }
+    var showThicknessDialog by remember { mutableStateOf(false) }
+    var selectionClipboard by remember { mutableStateOf(SelectionClipboard()) }
+    var isLaserPenDown by remember { mutableStateOf(false) }
+
+    // M3 Google Drive Sync & Laptop PDF Export state
+    val driveSyncManager = remember(context) { DriveSyncManager(context) }
+    var driveSyncState by remember {
+        mutableStateOf(
+            DriveSyncUiState(
+                isConnected = driveSyncManager.wasConnected(),
+                autoSyncEnabled = driveSyncManager.isAutoSyncEnabled(),
+                lastSyncTimeText = driveSyncManager.formatLastSyncTime(),
+            ),
+        )
+    }
+    var showDriveSyncDialog by remember { mutableStateOf(false) }
+    var pendingDriveAction by remember { mutableStateOf<String?>(null) } // "sync_pdf", "sync_only", "restore"
+    var lastDirtyMs by remember { mutableLongStateOf(0L) }
     var insertPlacement by remember { mutableStateOf(InsertPlacement.AFTER_CURRENT) }
 
     // Lasso / Free-Selection state (can hold multiple strokes, shapes, and images)
@@ -250,14 +280,19 @@ fun M2NotebookScreen(
     LaunchedEffect(activeTool) { onActiveToolChanged(activeTool) }
     LaunchedEffect(isFrameLocked) { onFrameLockedChanged(isFrameLocked) }
 
-    // Smooth Fading Laser ticker (honors each point's configured 0s..10s holdDurationMs + 600ms smooth fade)
-    LaunchedEffect(laserPoints.isNotEmpty()) {
+    // Smooth Fading Laser ticker: stays 100% solid while pen is touching screen,
+    // starts 0s..10s vanish countdown ONLY after pen lifts off screen!
+    LaunchedEffect(laserPoints.isNotEmpty(), isLaserPenDown) {
         while (laserPoints.isNotEmpty()) {
             val now = SystemClock.uptimeMillis()
             laserNowMs = now
-            val alive = laserPoints.filter { now - it.timestampMs < (it.holdDurationMs + 600L) }
-            if (alive.size != laserPoints.size) {
-                laserPoints = alive
+            if (!isLaserPenDown) {
+                val alive = laserPoints.filter { p ->
+                    p.fadeStartMs == Long.MAX_VALUE || now < (p.fadeStartMs + 600L)
+                }
+                if (alive.size != laserPoints.size) {
+                    laserPoints = alive
+                }
             }
             delay(16L)
         }
@@ -365,6 +400,7 @@ fun M2NotebookScreen(
         strokes: List<Stroke>? = null,
         overlays: PageOverlayData? = null,
     ) {
+        lastDirtyMs = SystemClock.uptimeMillis()
         scope.launch {
             store.saveManifest(newManifest)
             if (pageIdToSave != null && strokes != null) store.savePageStrokes(pageIdToSave, strokes)
@@ -507,6 +543,118 @@ fun M2NotebookScreen(
                 }
             }
         }
+    }
+
+    fun runDriveActionWithToken(token: String, action: String) {
+        scope.launch {
+            driveSyncState = driveSyncState.copy(isSyncing = true, lastError = null, statusMessage = "Syncing with Google Drive...")
+            runCatching {
+                when (action) {
+                    "restore" -> {
+                        val restored = driveSyncManager.restoreLatestNotebookFromDrive(token, manifest, store)
+                        bitmapCache.clear()
+                        strokesByPage = emptyMap()
+                        overlaysByPage = emptyMap()
+                        undoStack = emptyList()
+                        redoStack = emptyList()
+                        clearSelection()
+                        manifest = restored
+                        "Restored notebook from Drive/Noteflow/Notebooks"
+                    }
+                    "sync_only" -> driveSyncManager.syncNotebookAndPdfToDrive(token, manifest, store, bitmapCache, alsoExportPdf = false)
+                    else -> driveSyncManager.syncNotebookAndPdfToDrive(token, manifest, store, bitmapCache, alsoExportPdf = true)
+                }
+            }.onSuccess { msg ->
+                driveSyncState = driveSyncState.copy(
+                    isConnected = true,
+                    isSyncing = false,
+                    lastSyncTimeText = driveSyncManager.formatLastSyncTime(),
+                    statusMessage = msg,
+                    lastError = null,
+                )
+                snackbarHostState.showSnackbar(msg)
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Google Drive sync failed"
+                driveSyncState = driveSyncState.copy(isSyncing = false, lastError = msg)
+                snackbarHostState.showSnackbar("Drive sync failed: $msg")
+            }
+        }
+    }
+
+    val driveConsentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val action = pendingDriveAction ?: "sync_pdf"
+        pendingDriveAction = null
+        if (result.resultCode == Activity.RESULT_OK) {
+            driveSyncManager.extractTokenFromConsentResult(result.data)
+                .onSuccess { token -> runDriveActionWithToken(token, action) }
+                .onFailure { err ->
+                    driveSyncState = driveSyncState.copy(
+                        isSyncing = false,
+                        lastError = err.localizedMessage ?: "Google Drive authorization failed",
+                    )
+                }
+        } else {
+            driveSyncState = driveSyncState.copy(isSyncing = false, statusMessage = "Google Drive sign-in canceled")
+        }
+    }
+
+    fun triggerDriveAction(action: String, interactive: Boolean = true) {
+        scope.launch {
+            driveSyncState = driveSyncState.copy(isSyncing = true, lastError = null)
+            when (val outcome = driveSyncManager.requestDriveAuthorization()) {
+                is DriveSyncManager.AuthOutcome.Token -> runDriveActionWithToken(outcome.accessToken, action)
+                is DriveSyncManager.AuthOutcome.NeedsConsent -> {
+                    if (interactive) {
+                        pendingDriveAction = action
+                        driveConsentLauncher.launch(IntentSenderRequest.Builder(outcome.pendingIntent).build())
+                    } else {
+                        driveSyncState = driveSyncState.copy(isSyncing = false)
+                    }
+                }
+                is DriveSyncManager.AuthOutcome.Failure -> {
+                    driveSyncState = driveSyncState.copy(isSyncing = false, lastError = outcome.message)
+                    if (interactive) snackbarHostState.showSnackbar(outcome.message)
+                }
+            }
+        }
+    }
+
+    val exportLocalPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf"),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                runCatching {
+                    PdfExporter.exportNotebookToUri(context, manifest, store, bitmapCache, uri)
+                }.onSuccess { pageCount ->
+                    snackbarHostState.showSnackbar("Exported $pageCount-page laptop-readable PDF")
+                }.onFailure { err ->
+                    snackbarHostState.showSnackbar("PDF export failed: ${err.localizedMessage}")
+                }
+            }
+        }
+    }
+
+    // Debounced 5-minute background Google Drive auto-sync (M3)
+    LaunchedEffect(lastDirtyMs, driveSyncState.autoSyncEnabled, driveSyncState.isConnected) {
+        if (lastDirtyMs > 0L && driveSyncState.autoSyncEnabled && driveSyncState.isConnected) {
+            delay(5 * 60 * 1000L)
+            triggerDriveAction("sync_pdf", interactive = false)
+        }
+    }
+
+    // Flush to Google Drive when leaving the app (ON_STOP) if edits are pending
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP && lastDirtyMs > 0L && driveSyncState.autoSyncEnabled && driveSyncState.isConnected) {
+                triggerDriveAction("sync_only", interactive = false)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val backupZipLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
@@ -825,6 +973,15 @@ fun M2NotebookScreen(
                             Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = redoTint)
                         }
 
+                        // M3 Google Drive Cloud Sync Button
+                        IconButton(onClick = { showDriveSyncDialog = true }) {
+                            Icon(
+                                imageVector = if (driveSyncState.isConnected) Icons.Default.CloudDone else Icons.Default.CloudQueue,
+                                contentDescription = "Google Drive Sync",
+                                tint = if (driveSyncState.isConnected) Color(0xFF39FF14) else MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+
                         // Dark / Light Theme Toggle (Sun / Moon)
                         IconButton(
                             onClick = {
@@ -904,6 +1061,23 @@ fun M2NotebookScreen(
                                 )
                                 HorizontalDivider()
                                 DropdownMenuItem(
+                                    text = { Text("Google Drive Sync") },
+                                    leadingIcon = { Icon(Icons.Default.CloudDone, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showDriveSyncDialog = true
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Export Laptop PDF") },
+                                    leadingIcon = { Icon(Icons.Default.PictureAsPdf, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        val safeName = manifest.title.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "Noteflow" }
+                                        exportLocalPdfLauncher.launch("${safeName}.pdf")
+                                    },
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Backup Notebook (.zip)") },
                                     leadingIcon = { Icon(Icons.Default.Backup, contentDescription = null) },
                                     onClick = {
@@ -921,7 +1095,7 @@ fun M2NotebookScreen(
                                 )
                                 HorizontalDivider()
                                 DropdownMenuItem(
-                                    text = { Text("M2.1 | API ${Build.VERSION.SDK_INT} | Links: ${renderedPage?.gotoLinks?.size ?: 0} | ${usedRamMb}MB") },
+                                    text = { Text("M3 | API ${Build.VERSION.SDK_INT} | Links: ${renderedPage?.gotoLinks?.size ?: 0} | ${usedRamMb}MB") },
                                     enabled = false,
                                     onClick = {},
                                 )
@@ -1194,10 +1368,10 @@ fun M2NotebookScreen(
                                         for (i in 1 until pts.size) {
                                             val pPrev = pts[i - 1]
                                             val pCurr = pts[i]
-                                            val age = (laserNowMs - pCurr.timestampMs).coerceAtLeast(0L)
                                             val alpha = when {
-                                                age <= pCurr.holdDurationMs -> 1f
-                                                else -> (1f - (age - pCurr.holdDurationMs) / 600f).coerceIn(0f, 1f)
+                                                isLaserPenDown || pCurr.fadeStartMs == Long.MAX_VALUE -> 1f
+                                                laserNowMs <= pCurr.fadeStartMs -> 1f
+                                                else -> (1f - (laserNowMs - pCurr.fadeStartMs) / 600f).coerceIn(0f, 1f)
                                             }
                                             if (alpha <= 0.01f) continue
 
@@ -1339,9 +1513,14 @@ fun M2NotebookScreen(
                                                 }
                                             }
 
-                                            // 3. Commit stroke cleanly
-                                            val processed = if (isPen && penNow.stabilization > 0) {
-                                                newStrokes.map { StrokeStabilizer.smoothIfNeeded(it, penNow.stabilization) }
+                                            // 3. Apply Notewise-style Pen Dynamics (Fountain / Ball / Calligraphy) + Stabilization
+                                            val processed = if (isPen) {
+                                                newStrokes.map { raw ->
+                                                    val dyn = StrokeStabilizer.applyPenDynamics(raw, penNow)
+                                                    if (penNow.stabilization > 0) {
+                                                        StrokeStabilizer.smoothIfNeeded(dyn, penNow.stabilization)
+                                                    } else dyn
+                                                }
                                             } else {
                                                 newStrokes
                                             }
@@ -1410,10 +1589,13 @@ fun M2NotebookScreen(
                                         .pointerInput(laserSettings) {
                                             detectDragGestures(
                                                 onDragStart = { offset ->
+                                                    isLaserPenDown = true
                                                     currentLaserStrokeId++
                                                     val now = SystemClock.uptimeMillis()
                                                     val holdMs = (laserSettings.fadeDelaySeconds * 1000f).toLong().coerceIn(0L, 10000L)
-                                                    laserPoints = laserPoints + LaserPoint(
+                                                    // Keep all existing strokes on screen while user continues writing
+                                                    val pausedExisting = laserPoints.map { it.copy(fadeStartMs = Long.MAX_VALUE) }
+                                                    laserPoints = pausedExisting + LaserPoint(
                                                         x = offset.x,
                                                         y = offset.y,
                                                         timestampMs = now,
@@ -1421,7 +1603,21 @@ fun M2NotebookScreen(
                                                         width = laserSettings.thickness,
                                                         strokeId = currentLaserStrokeId,
                                                         holdDurationMs = holdMs,
+                                                        fadeStartMs = Long.MAX_VALUE,
                                                     )
+                                                },
+                                                onDragEnd = {
+                                                    isLaserPenDown = false
+                                                    val now = SystemClock.uptimeMillis()
+                                                    val holdMs = (laserSettings.fadeDelaySeconds * 1000f).toLong().coerceIn(0L, 10000L)
+                                                    // Start the 0s..10s vanish countdown strictly after pen lifts!
+                                                    laserPoints = laserPoints.map { it.copy(fadeStartMs = now + holdMs) }
+                                                },
+                                                onDragCancel = {
+                                                    isLaserPenDown = false
+                                                    val now = SystemClock.uptimeMillis()
+                                                    val holdMs = (laserSettings.fadeDelaySeconds * 1000f).toLong().coerceIn(0L, 10000L)
+                                                    laserPoints = laserPoints.map { it.copy(fadeStartMs = now + holdMs) }
                                                 },
                                                 onDrag = { change, _ ->
                                                     change.consume()
@@ -1437,8 +1633,9 @@ fun M2NotebookScreen(
                                                             width = laserSettings.thickness,
                                                             strokeId = currentLaserStrokeId,
                                                             holdDurationMs = holdMs,
+                                                            fadeStartMs = Long.MAX_VALUE,
                                                         )
-                                                        ).takeLast(400)
+                                                        ).takeLast(900)
                                                 },
                                             )
                                         },
@@ -1446,10 +1643,36 @@ fun M2NotebookScreen(
                             }
 
                             ActiveTool.LASSO -> {
-                                // Free-Selection / Lasso Layer: draw loop OR tap/drag selected images, shapes & ink
+                                // Free-Selection / Lasso Layer: tap outside to deselect, tap item to select, or draw loop
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
+                                        .pointerInput(activePage.id, activePageOverlays) {
+                                            detectTapGestures(
+                                                onTap = { pt ->
+                                                    val hitImg = activePageOverlays.images.lastOrNull { img ->
+                                                        abs(pt.x - img.centerX) <= img.width / 2f &&
+                                                            abs(pt.y - img.centerY) <= img.height / 2f
+                                                    }
+                                                    if (hitImg != null) {
+                                                        clearSelection()
+                                                        selectedImageId = hitImg.id
+                                                        return@detectTapGestures
+                                                    }
+                                                    val hitShape = activePageOverlays.shapes.lastOrNull { sh ->
+                                                        StrokeEraser.hitsShape(sh, pt.x, pt.y, 32f) ||
+                                                            (abs(pt.x - sh.centerX) <= sh.width / 2f && abs(pt.y - sh.centerY) <= sh.height / 2f)
+                                                    }
+                                                    if (hitShape != null) {
+                                                        clearSelection()
+                                                        selectedShapeIds = setOf(hitShape.id)
+                                                        return@detectTapGestures
+                                                    }
+                                                    // Tapping anywhere outside the selected block clears selection cleanly
+                                                    clearSelection()
+                                                },
+                                            )
+                                        }
                                         .pointerInput(activePage.id, activePageStrokes, activePageOverlays) {
                                             detectDragGestures(
                                                 onDragStart = { start ->
@@ -1507,72 +1730,8 @@ fun M2NotebookScreen(
                                             )
                                         },
                                 ) {
-                                    // Interactive Move / Resize Box for Selected Image
-                                    activePageOverlays.images.firstOrNull { it.id == selectedImageId }?.let { img ->
-                                        val leftPx = (img.centerX - img.width / 2f).roundToInt()
-                                        val topPx = (img.centerY - img.height / 2f).roundToInt()
-                                        val wDp = with(density) { img.width.toDp() }
-                                        val hDp = with(density) { img.height.toDp() }
-
-                                        Box(
-                                            modifier = Modifier
-                                                .offset { IntOffset(leftPx, topPx) }
-                                                .size(width = wDp, height = hDp)
-                                                .border(2.5.dp, Color(0xFF39FF14), RoundedCornerShape(4.dp))
-                                                .pointerInput(img.id) {
-                                                    detectDragGestures { change, dragAmount ->
-                                                        change.consume()
-                                                        updateActiveOverlays(
-                                                            transform = { data ->
-                                                                data.copy(
-                                                                    images = data.images.map {
-                                                                        if (it.id == img.id) {
-                                                                            it.copy(
-                                                                                centerX = it.centerX + dragAmount.x,
-                                                                                centerY = it.centerY + dragAmount.y,
-                                                                            )
-                                                                        } else it
-                                                                    },
-                                                                )
-                                                            },
-                                                            recordUndo = false,
-                                                        )
-                                                    }
-                                                },
-                                        ) {
-                                            // Resize corner handle
-                                            Box(
-                                                modifier = Modifier
-                                                    .align(Alignment.BottomEnd)
-                                                    .size(32.dp)
-                                                    .clip(CircleShape)
-                                                    .background(Color(0xFF39FF14))
-                                                    .pointerInput(img.id) {
-                                                        detectDragGestures { change, dragAmount ->
-                                                            change.consume()
-                                                            updateActiveOverlays(
-                                                                transform = { data ->
-                                                                    data.copy(
-                                                                        images = data.images.map {
-                                                                            if (it.id == img.id) {
-                                                                                it.copy(
-                                                                                    width = (it.width + dragAmount.x).coerceIn(80f, 1600f),
-                                                                                    height = (it.height + dragAmount.y).coerceIn(80f, 1600f),
-                                                                                )
-                                                                            } else it
-                                                                        },
-                                                                    )
-                                                                },
-                                                                recordUndo = false,
-                                                            )
-                                                        }
-                                                    },
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Icon(Icons.Default.OpenWith, contentDescription = "Resize", tint = Color.Black, modifier = Modifier.size(18.dp))
-                                            }
-                                        }
-                                    }
+                                    // Interactive Move / Resize Box for Selected Image (rendered globally below too)
+                                    Unit
 
                                     // Interactive Move / Resize / Rotate Box for Lasso-Selected Strokes & Shapes
                                     selectionBounds?.let { bounds ->
@@ -1709,6 +1868,108 @@ fun M2NotebookScreen(
                                 // Handled by unified finger/tap navigation layer above
                             }
                         }
+
+                        // Global Selected Image Move + Corner Resize Handle + Tap-Outside Deselect
+                        activePageOverlays.images.firstOrNull { it.id == selectedImageId }?.let { img ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .zIndex(8f)
+                                    .pointerInput(img.id) {
+                                        detectTapGestures(
+                                            onTap = { pt ->
+                                                val inside = abs(pt.x - img.centerX) <= img.width / 2f &&
+                                                    abs(pt.y - img.centerY) <= img.height / 2f
+                                                if (!inside) {
+                                                    selectedImageId = null
+                                                }
+                                            },
+                                        )
+                                    },
+                            ) {
+                                val leftPx = (img.centerX - img.width / 2f).roundToInt()
+                                val topPx = (img.centerY - img.height / 2f).roundToInt()
+                                val wDp = with(density) { img.width.toDp() }
+                                val hDp = with(density) { img.height.toDp() }
+
+                                Box(
+                                    modifier = Modifier
+                                        .offset { IntOffset(leftPx, topPx) }
+                                        .size(width = wDp, height = hDp)
+                                        .border(2.5.dp, Color(0xFF39FF14), RoundedCornerShape(4.dp))
+                                        .pointerInput(img.id) {
+                                            detectDragGestures(
+                                                onDragStart = { pushUndoSnapshot() },
+                                                onDragEnd = {
+                                                    persistState(manifest, activePage.id, overlays = overlaysByPage[activePage.id])
+                                                },
+                                                onDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    updateActiveOverlays(
+                                                        transform = { data ->
+                                                            data.copy(
+                                                                images = data.images.map {
+                                                                    if (it.id == img.id) {
+                                                                        it.copy(
+                                                                            centerX = it.centerX + dragAmount.x,
+                                                                            centerY = it.centerY + dragAmount.y,
+                                                                        )
+                                                                    } else it
+                                                                },
+                                                            )
+                                                        },
+                                                        recordUndo = false,
+                                                    )
+                                                },
+                                            )
+                                        },
+                                ) {
+                                    // Prominent Corner Resize Handle (matches Lasso resize UX)
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF39FF14))
+                                            .border(2.dp, Color.Black, CircleShape)
+                                            .pointerInput(img.id) {
+                                                detectDragGestures(
+                                                    onDragStart = { pushUndoSnapshot() },
+                                                    onDragEnd = {
+                                                        persistState(manifest, activePage.id, overlays = overlaysByPage[activePage.id])
+                                                    },
+                                                    onDrag = { change, dragAmount ->
+                                                        change.consume()
+                                                        updateActiveOverlays(
+                                                            transform = { data ->
+                                                                data.copy(
+                                                                    images = data.images.map {
+                                                                        if (it.id == img.id) {
+                                                                            it.copy(
+                                                                                width = (it.width + dragAmount.x).coerceIn(80f, 1600f),
+                                                                                height = (it.height + dragAmount.y).coerceIn(80f, 1600f),
+                                                                            )
+                                                                        } else it
+                                                                    },
+                                                                )
+                                                            },
+                                                            recordUndo = false,
+                                                        )
+                                                    },
+                                                )
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            Icons.Default.OpenWith,
+                                            contentDescription = "Resize Image",
+                                            tint = Color.Black,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1774,8 +2035,8 @@ fun M2NotebookScreen(
                 }
             }
 
-            // Floating Action Bar for Selected Strokes / Shapes (Recolor / Delete)
-            if (selectedStrokeIndices.isNotEmpty() || selectedShapeIds.isNotEmpty()) {
+            // Floating Action Bar for Selected Strokes / Shapes (Recolor / Thickness / Cut / Paste / Duplicate / Delete)
+            if (selectedStrokeIndices.isNotEmpty() || selectedShapeIds.isNotEmpty() || (activeTool == ActiveTool.LASSO && selectionClipboard.isNotEmpty)) {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     tonalElevation = 8.dp,
@@ -1788,33 +2049,127 @@ fun M2NotebookScreen(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
                     ) {
-                        Text(
-                            text = "${selectedStrokeIndices.size + selectedShapeIds.size} selected",
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                        FilterChip(
-                            selected = false,
-                            onClick = { showRecolorDialog = true },
-                            leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            label = { Text("Recolor") },
-                        )
-                        IconButton(
-                            onClick = {
-                                pushUndoSnapshot()
-                                val pid = activePage.id
-                                val remStrokes = strokesByPage[pid].orEmpty().filterIndexed { idx, _ -> idx !in selectedStrokeIndices }
-                                val curOv = overlaysByPage[pid] ?: PageOverlayData()
-                                val remShapes = curOv.shapes.filterNot { it.id in selectedShapeIds }
-                                strokesByPage = strokesByPage + (pid to remStrokes)
-                                val nextOv = curOv.copy(shapes = remShapes)
-                                overlaysByPage = overlaysByPage + (pid to nextOv)
-                                persistState(manifest, pid, strokes = remStrokes, overlays = nextOv)
-                                clearSelection()
-                            },
-                        ) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete Selection", tint = MaterialTheme.colorScheme.error)
+                        val hasSelection = selectedStrokeIndices.isNotEmpty() || selectedShapeIds.isNotEmpty()
+                        if (hasSelection) {
+                            Text(
+                                text = "${selectedStrokeIndices.size + selectedShapeIds.size}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(end = 4.dp),
+                            )
+                            FilterChip(
+                                selected = false,
+                                onClick = { showRecolorDialog = true },
+                                leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                label = { Text("Color") },
+                            )
+                            FilterChip(
+                                selected = false,
+                                onClick = { showThicknessDialog = true },
+                                leadingIcon = { Icon(Icons.Default.LineWeight, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                label = { Text("Thickness") },
+                            )
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    pushUndoSnapshot()
+                                    val pid = activePage.id
+                                    val curStrokes = strokesByPage[pid].orEmpty()
+                                    val curOv = overlaysByPage[pid] ?: PageOverlayData()
+                                    val cutStrokes = curStrokes.filterIndexed { idx, _ -> idx in selectedStrokeIndices }
+                                    val cutShapes = curOv.shapes.filter { it.id in selectedShapeIds }
+                                    selectionClipboard = SelectionClipboard(strokes = cutStrokes, shapes = cutShapes)
+                                    val remStrokes = curStrokes.filterIndexed { idx, _ -> idx !in selectedStrokeIndices }
+                                    val remShapes = curOv.shapes.filterNot { it.id in selectedShapeIds }
+                                    val nextOv = curOv.copy(shapes = remShapes)
+                                    strokesByPage = strokesByPage + (pid to remStrokes)
+                                    overlaysByPage = overlaysByPage + (pid to nextOv)
+                                    persistState(manifest, pid, strokes = remStrokes, overlays = nextOv)
+                                    clearSelection()
+                                    scope.launch { snackbarHostState.showSnackbar("Cut to clipboard — tap Paste anywhere") }
+                                },
+                                leadingIcon = { Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                label = { Text("Cut") },
+                            )
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    pushUndoSnapshot()
+                                    val pid = activePage.id
+                                    val curStrokes = strokesByPage[pid].orEmpty()
+                                    val curOv = overlaysByPage[pid] ?: PageOverlayData()
+                                    val dupStrokes = curStrokes.filterIndexed { idx, _ -> idx in selectedStrokeIndices }
+                                        .map { LassoEngine.translateStroke(it, 28f, 28f) }
+                                    val dupShapes = curOv.shapes.filter { it.id in selectedShapeIds }.map { sh ->
+                                        sh.copy(
+                                            id = java.util.UUID.randomUUID().toString(),
+                                            centerX = sh.centerX + 28f,
+                                            centerY = sh.centerY + 28f,
+                                        )
+                                    }
+                                    val startIdx = curStrokes.size
+                                    val nextStrokes = curStrokes + dupStrokes
+                                    val nextOv = curOv.copy(shapes = curOv.shapes + dupShapes)
+                                    strokesByPage = strokesByPage + (pid to nextStrokes)
+                                    overlaysByPage = overlaysByPage + (pid to nextOv)
+                                    selectedStrokeIndices = (startIdx until nextStrokes.size).toSet()
+                                    selectedShapeIds = dupShapes.map { it.id }.toSet()
+                                    persistState(manifest, pid, strokes = nextStrokes, overlays = nextOv)
+                                },
+                                leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                label = { Text("Duplicate") },
+                            )
+                        }
+                        if (selectionClipboard.isNotEmpty) {
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    pushUndoSnapshot()
+                                    val pid = activePage.id
+                                    val curStrokes = strokesByPage[pid].orEmpty()
+                                    val curOv = overlaysByPage[pid] ?: PageOverlayData()
+                                    val pastedStrokes = selectionClipboard.strokes.map { LassoEngine.translateStroke(it, 24f, 24f) }
+                                    val pastedShapes = selectionClipboard.shapes.map { sh ->
+                                        sh.copy(
+                                            id = java.util.UUID.randomUUID().toString(),
+                                            centerX = sh.centerX + 24f,
+                                            centerY = sh.centerY + 24f,
+                                        )
+                                    }
+                                    val startIdx = curStrokes.size
+                                    val nextStrokes = curStrokes + pastedStrokes
+                                    val nextOv = curOv.copy(shapes = curOv.shapes + pastedShapes)
+                                    strokesByPage = strokesByPage + (pid to nextStrokes)
+                                    overlaysByPage = overlaysByPage + (pid to nextOv)
+                                    selectedStrokeIndices = (startIdx until nextStrokes.size).toSet()
+                                    selectedShapeIds = pastedShapes.map { it.id }.toSet()
+                                    persistState(manifest, pid, strokes = nextStrokes, overlays = nextOv)
+                                },
+                                leadingIcon = { Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                label = { Text("Paste") },
+                            )
+                        }
+                        if (hasSelection) {
+                            IconButton(
+                                onClick = {
+                                    pushUndoSnapshot()
+                                    val pid = activePage.id
+                                    val remStrokes = strokesByPage[pid].orEmpty().filterIndexed { idx, _ -> idx !in selectedStrokeIndices }
+                                    val curOv = overlaysByPage[pid] ?: PageOverlayData()
+                                    val remShapes = curOv.shapes.filterNot { it.id in selectedShapeIds }
+                                    strokesByPage = strokesByPage + (pid to remStrokes)
+                                    val nextOv = curOv.copy(shapes = remShapes)
+                                    overlaysByPage = overlaysByPage + (pid to nextOv)
+                                    persistState(manifest, pid, strokes = remStrokes, overlays = nextOv)
+                                    clearSelection()
+                                },
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete Selection", tint = MaterialTheme.colorScheme.error)
+                            }
                         }
                     }
                 }
@@ -1878,6 +2233,59 @@ fun M2NotebookScreen(
                         persistState(manifest, pid, strokesByPage[pid].orEmpty(), overlaysByPage[pid])
                     },
                     onDismiss = { showRecolorDialog = false },
+                )
+            }
+
+            if (showThicknessDialog) {
+                val initialWidth = selectedShapeIds.firstOrNull()?.let { id ->
+                    activePageOverlays.shapes.firstOrNull { it.id == id }?.strokeWidth
+                } ?: selectedStrokeIndices.firstOrNull()?.let { idx ->
+                    activePageStrokes.getOrNull(idx)?.brush?.size
+                } ?: penSettings.thickness
+
+                SelectionThicknessDialog(
+                    initialThickness = initialWidth,
+                    onThicknessChosen = { newThickness ->
+                        pushUndoSnapshot()
+                        val pid = activePage.id
+                        if (selectedStrokeIndices.isNotEmpty()) {
+                            val updated = strokesByPage[pid].orEmpty().mapIndexed { idx, st ->
+                                if (idx in selectedStrokeIndices) LassoEngine.resizeStrokeThickness(st, newThickness) else st
+                            }
+                            strokesByPage = strokesByPage + (pid to updated)
+                        }
+                        if (selectedShapeIds.isNotEmpty()) {
+                            val curOv = overlaysByPage[pid] ?: PageOverlayData()
+                            val updatedShapes = curOv.shapes.map { sh ->
+                                if (sh.id in selectedShapeIds) sh.copy(strokeWidth = newThickness) else sh
+                            }
+                            overlaysByPage = overlaysByPage + (pid to curOv.copy(shapes = updatedShapes))
+                        }
+                        persistState(manifest, pid, strokesByPage[pid].orEmpty(), overlaysByPage[pid])
+                    },
+                    onDismiss = { showThicknessDialog = false },
+                )
+            }
+
+            if (showDriveSyncDialog) {
+                DriveSyncDialog(
+                    state = driveSyncState,
+                    onToggleAutoSync = { enabled ->
+                        driveSyncManager.setAutoSyncEnabled(enabled)
+                        driveSyncState = driveSyncState.copy(autoSyncEnabled = enabled)
+                    },
+                    onSyncNow = { includePdf ->
+                        triggerDriveAction(if (includePdf) "sync_pdf" else "sync_only", interactive = true)
+                    },
+                    onRestoreFromDrive = {
+                        triggerDriveAction("restore", interactive = true)
+                    },
+                    onExportLocalPdf = {
+                        showDriveSyncDialog = false
+                        val safeName = manifest.title.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "Noteflow" }
+                        exportLocalPdfLauncher.launch("${safeName}.pdf")
+                    },
+                    onDismiss = { showDriveSyncDialog = false },
                 )
             }
 

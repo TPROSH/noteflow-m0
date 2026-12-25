@@ -1,4 +1,4 @@
-name: Build Noteflow M2.1 APK
+name: Build Noteflow M3 Debug APK
 
 on:
   push:
@@ -8,7 +8,6 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -16,8 +15,8 @@ jobs:
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
           java-version: '17'
+          distribution: 'temurin'
 
       - name: Set up Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v4
@@ -25,11 +24,17 @@ jobs:
           gradle-version: '8.11.1'
 
       - name: Build Debug APK
-        run: gradle :app:assembleDebug --stacktrace
+        run: gradle assembleDebug --stacktrace
+
+      - name: Print Debug Keystore SHA-1 (for Google Cloud Drive OAuth)
+        run: |
+          if [ -f ~/.android/debug.keystore ]; then
+            keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1:|SHA256:" || true
+          fi
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: NoteflowM2_1-debug-apk
+          name: NoteflowM3-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30

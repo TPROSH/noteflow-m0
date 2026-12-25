@@ -512,9 +512,81 @@ object LassoEngine {
         )
         return Stroke(brush = brush, inputs = stroke.inputs)
     }
+
+    fun resizeStrokeThickness(stroke: Stroke, newSize: Float): Stroke {
+        val argb = android.graphics.Color.toArgb(stroke.brush.colorLong)
+        val brush = Brush.createWithComposeColor(
+            family = stroke.brush.family,
+            color = Color(argb),
+            size = newSize.coerceIn(1f, 48f),
+            epsilon = stroke.brush.epsilon,
+        )
+        return Stroke(brush = brush, inputs = stroke.inputs)
+    }
 }
 
 object StrokeStabilizer {
+
+    /**
+     * Shapes stylus pressure to faithfully match Notewise's 3 pen types on Jetpack Ink 1.0.0:
+     * - BALL: uniform monoline width (handled by StockBrushes.marker())
+     * - FOUNTAIN (Natural): gentle, smooth pressure variation controlled by pressureSensitivity
+     * - CALLIGRAPHY: strong pressure + directional nib contrast (thick downstrokes, crisp thin upstrokes)
+     */
+    fun applyPenDynamics(stroke: Stroke, penSettings: PenSettings): Stroke {
+        if (penSettings.brushKind == PenBrushKind.BALL) return stroke
+        val inputs = stroke.inputs
+        val n = inputs.size
+        if (n < 2) return stroke
+
+        val scratch = StrokeInput()
+        val prev = StrokeInput()
+        val outBatch = MutableStrokeInputBatch()
+
+        for (i in 0 until n) {
+            inputs.populate(i, scratch)
+            val rawP = if (scratch.pressure >= 0f) scratch.pressure.coerceIn(0f, 1f) else 0.5f
+
+            val shapedPressure = when (penSettings.brushKind) {
+                PenBrushKind.FOUNTAIN -> {
+                    // Notewise Natural/Fountain: subtle pressure modulation around mid-weight
+                    val sens = penSettings.pressureSensitivity.coerceIn(0f, 1f)
+                    val base = 0.55f
+                    (base + (rawP - 0.5f) * (0.25f + 0.70f * sens)).coerceIn(0.18f, 0.96f)
+                }
+                PenBrushKind.CALLIGRAPHY -> {
+                    // Notewise Calligraphy: dramatic contrast + ribbon nib angle (downstrokes thick, cross-strokes thin)
+                    val dirFactor = if (i > 0) {
+                        inputs.populate(i - 1, prev)
+                        val dx = scratch.x - prev.x
+                        val dy = scratch.y - prev.y
+                        val len = hypot(dx, dy).coerceAtLeast(0.001f)
+                        // Nib angled at ~35 deg: stroke perpendicular to nib = thick, parallel = thin
+                        val cosA = kotlin.math.cos(Math.toRadians(35.0)).toFloat()
+                        val sinA = kotlin.math.sin(Math.toRadians(35.0)).toFloat()
+                        val cross = abs((dx / len) * sinA - (dy / len) * cosA)
+                        0.28f + 0.72f * cross
+                    } else {
+                        0.65f
+                    }
+                    val boostedP = (rawP * 0.55f + dirFactor * 0.45f)
+                    (0.12f + 0.88f * boostedP).coerceIn(0.10f, 1.0f)
+                }
+                PenBrushKind.BALL -> 0.5f
+            }
+
+            outBatch.add(
+                scratch.toolType,
+                scratch.x,
+                scratch.y,
+                scratch.elapsedTimeMillis,
+                pressure = shapedPressure,
+                tiltRadians = scratch.tiltRadians,
+                orientationRadians = scratch.orientationRadians,
+            )
+        }
+        return Stroke(brush = stroke.brush, inputs = outBatch)
+    }
 
     fun smoothIfNeeded(stroke: Stroke, stabilization: Int): Stroke {
         if (stabilization <= 0) return stroke

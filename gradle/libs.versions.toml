@@ -9,6 +9,7 @@ ink = "1.0.0"
 inputMotionPrediction = "1.0.1"
 kotlinxSerialization = "1.8.0"
 exifinterface = "1.3.7"
+playServicesAuth = "21.3.0"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
@@ -35,6 +36,9 @@ androidx-ink-rendering = { module = "androidx.ink:ink-rendering", version.ref = 
 androidx-ink-strokes = { module = "androidx.ink:ink-strokes", version.ref = "ink" }
 androidx-ink-storage = { module = "androidx.ink:ink-storage", version.ref = "ink" }
 androidx-input-motionprediction = { module = "androidx.input:input-motionprediction", version.ref = "inputMotionPrediction" }
+
+# Google Identity Services (AuthorizationClient for Drive drive.file scope - closed-source Play Services)
+play-services-auth = { module = "com.google.android.gms:play-services-auth", version.ref = "playServicesAuth" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

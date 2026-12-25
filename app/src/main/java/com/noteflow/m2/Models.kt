@@ -1,6 +1,7 @@
 package com.noteflow.m2
 
 import android.graphics.RectF
+import androidx.ink.strokes.Stroke
 import kotlinx.serialization.Serializable
 import java.util.UUID
 
@@ -52,10 +53,10 @@ enum class ActiveTool(val label: String) {
     }
 }
 
-enum class PenBrushKind(val label: String) {
-    FOUNTAIN("Fountain"),
-    BALL("Ball"),
-    CALLIGRAPHY("Calligraphy"),
+enum class PenBrushKind(val label: String, val subtitle: String) {
+    FOUNTAIN("Fountain", "Natural subtle pressure variation"),
+    BALL("Ball", "Even uniform width regardless of pressure"),
+    CALLIGRAPHY("Calligraphy", "Strong pressure & downstroke contrast"),
 }
 
 enum class LineStyle(val label: String) {
@@ -69,10 +70,11 @@ enum class PageFilter(val label: String) {
 }
 
 data class PenSettings(
-    val brushKind: PenBrushKind = PenBrushKind.CALLIGRAPHY,
+    val brushKind: PenBrushKind = PenBrushKind.FOUNTAIN,
     val lineStyle: LineStyle = LineStyle.SOLID,
     val colorArgb: Int = 0xFF39FF14.toInt(),
     val thickness: Float = 6f,
+    val pressureSensitivity: Float = 0.55f,
     val stabilization: Int = 0,
     val holdToDrawShape: Boolean = true,
     val scribbleToErase: Boolean = true,
@@ -87,7 +89,7 @@ data class HighlighterSettings(
 data class LaserSettings(
     val colorArgb: Int = 0xFFFF1744.toInt(),
     val thickness: Float = 10f,
-    val fadeDelaySeconds: Float = 2.0f, // Configurable 0s..10s vanish delay
+    val fadeDelaySeconds: Float = 2.0f, // 0s..10s vanish delay starting after pen lifts
 )
 
 @Serializable
@@ -162,4 +164,21 @@ data class LaserPoint(
     val width: Float,
     val strokeId: Long,
     val holdDurationMs: Long,
+    val fadeStartMs: Long = Long.MAX_VALUE, // Starts counting ONLY after pen lifts off screen
+)
+
+data class SelectionClipboard(
+    val strokes: List<Stroke> = emptyList(),
+    val shapes: List<CanvasShape> = emptyList(),
+) {
+    val isNotEmpty: Boolean get() = strokes.isNotEmpty() || shapes.isNotEmpty()
+}
+
+data class DriveSyncUiState(
+    val isConnected: Boolean = false,
+    val autoSyncEnabled: Boolean = true,
+    val isSyncing: Boolean = false,
+    val lastSyncTimeText: String = "Never synced",
+    val statusMessage: String = "Connect Google Drive to auto-sync every 5 min",
+    val lastError: String? = null,
 )
