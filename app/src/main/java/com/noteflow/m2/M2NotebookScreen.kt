@@ -27,6 +27,9 @@ import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Functions
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.activity.result.IntentSenderRequest
 import android.app.Activity
@@ -217,6 +220,12 @@ fun M2NotebookScreen(
     var showDriveSyncDialog by remember { mutableStateOf(false) }
     var pendingDriveAction by remember { mutableStateOf<String?>(null) } // "sync_pdf", "sync_only", "restore"
     var lastDirtyMs by remember { mutableLongStateOf(0L) }
+
+    // M4 Offline FTS5 Search + OCR/Math-to-LaTeX + Open-Source ONNX Runtime 1.20.0
+    val searchDb = remember(context) { SearchIndexDb(context) }
+    val ocrEngine = remember(context) { OfflineOcrEngine(context) }
+    var showSearchOcrDialog by remember { mutableStateOf(false) }
+    var searchOcrInitialTab by remember { mutableIntStateOf(0) }
     var insertPlacement by remember { mutableStateOf(InsertPlacement.AFTER_CURRENT) }
 
     // Lasso / Free-Selection state (can hold multiple strokes, shapes, and images)
@@ -621,6 +630,25 @@ fun M2NotebookScreen(
         }
     }
 
+    val importOnnxModelLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "model.onnx"
+                ocrEngine.importAndValidateOnnxModel(uri, name)
+                    .onSuccess { info ->
+                        snackbarHostState.showSnackbar(
+                            "Loaded ONNX model ${info.fileName} (${String.format("%.1f", info.sizeMb)} MB)",
+                        )
+                    }
+                    .onFailure { err ->
+                        snackbarHostState.showSnackbar("ONNX load failed: ${err.localizedMessage}")
+                    }
+            }
+        }
+    }
+
     val exportLocalPdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf"),
     ) { uri ->
@@ -703,13 +731,24 @@ fun M2NotebookScreen(
                 penSettings.brushKind == PenBrushKind.BALL -> StockBrushes.marker()
                 else -> StockBrushes.pressurePen()
             }
-            val sizeBoost = if (penSettings.brushKind == PenBrushKind.CALLIGRAPHY) 1.25f else 1.0f
+            val sizeBoost = when (penSettings.brushKind) {
+                PenBrushKind.CALLIGRAPHY -> 1.45f
+                PenBrushKind.FOUNTAIN -> 1.20f
+                PenBrushKind.BALL -> 1.0f
+            }
             val adaptedColor = SmartColorInverter.adaptInkColorForTheme(penSettings.colorArgb, manifest.darkMode)
+            val eps = if (penSettings.brushKind == PenBrushKind.CALLIGRAPHY) {
+                CalligraphyNibRenderer.CALLIGRAPHY_EPSILON
+            } else if (penSettings.stabilization > 0) {
+                0.25f
+            } else {
+                0.1f
+            }
             Brush.createWithComposeColor(
                 family = family,
                 color = Color(adaptedColor),
                 size = (penSettings.thickness * sizeBoost).coerceIn(1f, 60f),
-                epsilon = if (penSettings.stabilization > 0) 0.25f else 0.1f,
+                epsilon = eps,
             )
         }
     }
@@ -973,6 +1012,28 @@ fun M2NotebookScreen(
                             Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = redoTint)
                         }
 
+                        // M4 Offline FTS5 Search & Math OCR
+                        IconButton(
+                            onClick = {
+                                searchOcrInitialTab = 0
+                                showSearchOcrDialog = true
+                            },
+                        ) {
+                            Icon(Icons.Default.Search, contentDescription = "Search & OCR")
+                        }
+
+                        // Instant 1-tap Save & Sync Now to Google Drive (+ Laptop PDF)
+                        IconButton(
+                            onClick = { triggerDriveAction("sync_pdf", interactive = true) },
+                            enabled = !driveSyncState.isSyncing,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Sync,
+                                contentDescription = "Sync Now to Google Drive",
+                                tint = if (driveSyncState.isSyncing) Color(0xFF00E5FF) else MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+
                         // M3 Google Drive Cloud Sync Button
                         IconButton(onClick = { showDriveSyncDialog = true }) {
                             Icon(
@@ -1061,6 +1122,15 @@ fun M2NotebookScreen(
                                 )
                                 HorizontalDivider()
                                 DropdownMenuItem(
+                                    text = { Text("OCR & Math-to-LaTeX (M4)") },
+                                    leadingIcon = { Icon(Icons.Default.Functions, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        searchOcrInitialTab = 1
+                                        showSearchOcrDialog = true
+                                    },
+                                )
+                                DropdownMenuItem(
                                     text = { Text("Google Drive Sync") },
                                     leadingIcon = { Icon(Icons.Default.CloudDone, contentDescription = null) },
                                     onClick = {
@@ -1095,7 +1165,7 @@ fun M2NotebookScreen(
                                 )
                                 HorizontalDivider()
                                 DropdownMenuItem(
-                                    text = { Text("M3 | API ${Build.VERSION.SDK_INT} | Links: ${renderedPage?.gotoLinks?.size ?: 0} | ${usedRamMb}MB") },
+                                    text = { Text("M4 | API ${Build.VERSION.SDK_INT} | Links: ${renderedPage?.gotoLinks?.size ?: 0} | ${usedRamMb}MB") },
                                     enabled = false,
                                     onClick = {},
                                 )
@@ -1302,11 +1372,15 @@ fun M2NotebookScreen(
                             val nativeCanvas = drawContext.canvas.nativeCanvas
                             strokesToDraw.forEach { stroke ->
                                 nativeCanvas.withSave {
-                                    canvasStrokeRenderer.draw(
-                                        canvas = this,
-                                        stroke = stroke,
-                                        strokeToScreenTransform = identityMatrix,
-                                    )
+                                    if (CalligraphyNibRenderer.isCalligraphyStroke(stroke)) {
+                                        CalligraphyNibRenderer.draw(this, stroke)
+                                    } else {
+                                        canvasStrokeRenderer.draw(
+                                            canvas = this,
+                                            stroke = stroke,
+                                            strokeToScreenTransform = identityMatrix,
+                                        )
+                                    }
                                 }
                             }
 
@@ -1465,7 +1539,7 @@ fun M2NotebookScreen(
                         when (activeTool) {
                             ActiveTool.PEN, ActiveTool.HIGHLIGHTER -> {
                                 // Key on activeTool so Pen <-> Highlighter NEVER shares stale wet-ink brush state!
-                                key(activeTool) {
+                                key(activeTool, penSettings.brushKind) {
                                     InProgressStrokes(
                                         defaultBrush = latestInkBrush,
                                         nextBrush = { latestInkBrush },
@@ -2286,6 +2360,29 @@ fun M2NotebookScreen(
                         exportLocalPdfLauncher.launch("${safeName}.pdf")
                     },
                     onDismiss = { showDriveSyncDialog = false },
+                )
+            }
+
+            if (showSearchOcrDialog) {
+                SearchAndOcrDialog(
+                    initialTab = searchOcrInitialTab,
+                    activePage = activePage,
+                    activePageIndex = manifest.activePageIndex,
+                    activePageStrokes = activePageStrokes,
+                    activePageShapes = activePageOverlays.shapes,
+                    searchDb = searchDb,
+                    ocrEngine = ocrEngine,
+                    onJumpToPageId = { pid ->
+                        val targetIdx = manifest.pages.indexOfFirst { it.id == pid }
+                        if (targetIdx >= 0) jumpToPageIndex(targetIdx)
+                    },
+                    onImportOnnxModel = {
+                        importOnnxModelLauncher.launch(arrayOf("*/*"))
+                    },
+                    onSavedIndex = {
+                        scope.launch { snackbarHostState.showSnackbar("Saved to offline FTS5 search index") }
+                    },
+                    onDismiss = { showSearchOcrDialog = false },
                 )
             }
 

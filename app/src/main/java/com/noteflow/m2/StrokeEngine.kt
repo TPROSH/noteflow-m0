@@ -540,37 +540,26 @@ object StrokeStabilizer {
         if (n < 2) return stroke
 
         val scratch = StrokeInput()
-        val prev = StrokeInput()
         val outBatch = MutableStrokeInputBatch()
 
         for (i in 0 until n) {
             inputs.populate(i, scratch)
             val rawP = if (scratch.pressure >= 0f) scratch.pressure.coerceIn(0f, 1f) else 0.5f
+            val t = i.toFloat() / (n - 1).coerceAtLeast(1).toFloat()
 
             val shapedPressure = when (penSettings.brushKind) {
                 PenBrushKind.FOUNTAIN -> {
-                    // Notewise Natural/Fountain: subtle pressure modulation around mid-weight
+                    // Notewise-style Fountain pen: expressive pressure S-curve + natural entry/exit nib taper
                     val sens = penSettings.pressureSensitivity.coerceIn(0f, 1f)
-                    val base = 0.55f
-                    (base + (rawP - 0.5f) * (0.25f + 0.70f * sens)).coerceIn(0.18f, 0.96f)
+                    val curved = (rawP * rawP * (3f - 2f * rawP)) // smoothstep
+                    val weighted = (0.38f + (curved - 0.5f) * (0.40f + 0.85f * sens)).coerceIn(0.10f, 1.0f)
+                    val startTaper = (t / 0.10f).coerceIn(0.45f, 1f)
+                    val endTaper = ((1f - t) / 0.18f).coerceIn(0.30f, 1f)
+                    (weighted * startTaper * endTaper).coerceIn(0.08f, 1.0f)
                 }
                 PenBrushKind.CALLIGRAPHY -> {
-                    // Notewise Calligraphy: dramatic contrast + ribbon nib angle (downstrokes thick, cross-strokes thin)
-                    val dirFactor = if (i > 0) {
-                        inputs.populate(i - 1, prev)
-                        val dx = scratch.x - prev.x
-                        val dy = scratch.y - prev.y
-                        val len = hypot(dx, dy).coerceAtLeast(0.001f)
-                        // Nib angled at ~35 deg: stroke perpendicular to nib = thick, parallel = thin
-                        val cosA = kotlin.math.cos(Math.toRadians(35.0)).toFloat()
-                        val sinA = kotlin.math.sin(Math.toRadians(35.0)).toFloat()
-                        val cross = abs((dx / len) * sinA - (dy / len) * cosA)
-                        0.28f + 0.72f * cross
-                    } else {
-                        0.65f
-                    }
-                    val boostedP = (rawP * 0.55f + dirFactor * 0.45f)
-                    (0.12f + 0.88f * boostedP).coerceIn(0.10f, 1.0f)
+                    // Preserve expressive pressure for the chiseled 38-deg flat-nib CalligraphyNibRenderer
+                    (0.20f + 0.80f * rawP).coerceIn(0.15f, 1.0f)
                 }
                 PenBrushKind.BALL -> 0.5f
             }
@@ -678,5 +667,84 @@ object SmartColorInverter {
             epsilon = stroke.brush.epsilon,
         )
         return Stroke(brush = adaptedBrush, inputs = stroke.inputs)
+    }
+}
+
+
+/**
+ * Genuine 38-degree chiseled broad-edge ribbon nib renderer for Notewise-style Calligraphy strokes.
+ * Strokes created with PenBrushKind.CALLIGRAPHY carry CALLIGRAPHY_EPSILON (0.137f) so all existing
+ * Jetpack Ink features (Undo/Redo, Eraser, Scribble-to-Erase, Lasso, Persistence, PDF Export) work seamlessly.
+ */
+object CalligraphyNibRenderer {
+    const val CALLIGRAPHY_EPSILON = 0.137f
+    private const val NIB_ANGLE_RAD = 0.6632251f // 38 degrees
+
+    fun isCalligraphyStroke(stroke: Stroke): Boolean =
+        abs(stroke.brush.epsilon - CALLIGRAPHY_EPSILON) < 0.0025f
+
+    fun draw(canvas: Canvas, stroke: Stroke, argbOverride: Int? = null) {
+        val inputs = stroke.inputs
+        val n = inputs.size
+        if (n < 1) return
+
+        val color = argbOverride ?: android.graphics.Color.toArgb(stroke.brush.colorLong)
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+            style = Paint.Style.FILL
+        }
+
+        val cosA = kotlin.math.cos(NIB_ANGLE_RAD.toDouble()).toFloat()
+        val sinA = kotlin.math.sin(NIB_ANGLE_RAD.toDouble()).toFloat()
+        val baseHalfW = (stroke.brush.size * 0.72f).coerceAtLeast(2.2f)
+        val minHairline = (stroke.brush.size * 0.14f).coerceAtLeast(0.9f)
+
+        val p0 = StrokeInput()
+        val p1 = StrokeInput()
+        val quad = Path()
+
+        if (n == 1) {
+            inputs.populate(0, p0)
+            val hw = baseHalfW * (0.65f + 0.55f * p0.pressure.coerceIn(0.1f, 1f))
+            val nx = cosA * hw
+            val ny = -sinA * hw
+            val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.color = color
+                style = Paint.Style.STROKE
+                strokeWidth = minHairline * 2f
+                strokeCap = Paint.Cap.SQUARE
+            }
+            canvas.drawLine(p0.x - nx, p0.y - ny, p0.x + nx, p0.y + ny, strokePaint)
+            return
+        }
+
+        for (i in 0 until n - 1) {
+            inputs.populate(i, p0)
+            inputs.populate(i + 1, p1)
+            val pr0 = if (p0.pressure >= 0f) p0.pressure.coerceIn(0.1f, 1f) else 0.55f
+            val pr1 = if (p1.pressure >= 0f) p1.pressure.coerceIn(0.1f, 1f) else 0.55f
+            val hw0 = baseHalfW * (0.58f + 0.62f * pr0)
+            val hw1 = baseHalfW * (0.58f + 0.62f * pr1)
+
+            val nx0 = cosA * hw0
+            val ny0 = -sinA * hw0
+            val nx1 = cosA * hw1
+            val ny1 = -sinA * hw1
+
+            // Perpendicular thickness floor so strokes parallel to nib stay crisp hairlines (never invisible)
+            val dx = p1.x - p0.x
+            val dy = p1.y - p0.y
+            val segLen = hypot(dx, dy).coerceAtLeast(0.01f)
+            val perpX = (-dy / segLen) * minHairline
+            val perpY = (dx / segLen) * minHairline
+
+            quad.reset()
+            quad.moveTo(p0.x - nx0 - perpX, p0.y - ny0 - perpY)
+            quad.lineTo(p0.x + nx0 + perpX, p0.y + ny0 + perpY)
+            quad.lineTo(p1.x + nx1 + perpX, p1.y + ny1 + perpY)
+            quad.lineTo(p1.x - nx1 - perpX, p1.y - ny1 - perpY)
+            quad.close()
+            canvas.drawPath(quad, fillPaint)
+        }
     }
 }

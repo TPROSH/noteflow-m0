@@ -13,8 +13,8 @@ android {
         applicationId = "com.noteflow.m2"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "0.4.0-m3"
+        versionCode = 6
+        versionName = "0.4.5-m4"
     }
 
     buildTypes {
@@ -66,4 +66,7 @@ dependencies {
 
     // Google Drive OAuth AuthorizationClient (closed-source Play Services)
     implementation(libs.play.services.auth)
+
+    // Open-source MIT ONNX Runtime for offline local OCR models (M4)
+    implementation(libs.onnxruntime.android)
 }

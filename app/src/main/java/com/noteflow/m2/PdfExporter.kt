@@ -76,14 +76,18 @@ object PdfExporter {
                     drawOverlayImage(canvas, store, img)
                 }
 
-                // 3. Finalized Jetpack Ink strokes (software path rendering via CanvasStrokeRenderer)
+                // 3. Finalized Jetpack Ink strokes + Chiseled Calligraphy Nib strokes
                 strokes.forEach { stroke ->
                     canvas.save()
-                    strokeRenderer.draw(
-                        canvas = canvas,
-                        stroke = stroke,
-                        strokeToScreenTransform = identityMatrix,
-                    )
+                    if (CalligraphyNibRenderer.isCalligraphyStroke(stroke)) {
+                        CalligraphyNibRenderer.draw(canvas, stroke)
+                    } else {
+                        strokeRenderer.draw(
+                            canvas = canvas,
+                            stroke = stroke,
+                            strokeToScreenTransform = identityMatrix,
+                        )
+                    }
                     canvas.restore()
                 }
 
