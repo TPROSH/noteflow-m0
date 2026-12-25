@@ -46,6 +46,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.hypot
 
 @Composable
@@ -67,8 +69,14 @@ fun KnowledgeGraphOverlay(
     var canvasSize by remember { mutableStateOf(IntSize(1000, 700)) }
 
     LaunchedEffect(visible, refreshNonce, manifest.pages.size) {
-        val records = runCatching { searchDb.getAllPages() }.getOrDefault(emptyList())
-        graph = runCatching { KnowledgeGraphEngine.buildGraph(manifest, records) }.getOrDefault(KnowledgeGraphData(emptyList(), emptyList()))
+        graph = withContext(Dispatchers.Default) {
+            val records = runCatching { searchDb.getAllPages() }.getOrDefault(emptyList())
+            val krgNodes = runCatching { searchDb.krgStore.getActiveNodes() }.getOrDefault(emptyList())
+            val krgEdges = runCatching { searchDb.krgStore.getActiveEdges() }.getOrDefault(emptyList())
+            runCatching {
+                KnowledgeGraphEngine.buildGraph(manifest, records, krgNodes, krgEdges)
+            }.getOrDefault(KnowledgeGraphData(emptyList(), emptyList()))
+        }
     }
 
     val filteredEdges = remember(graph, filterMode) {
@@ -76,6 +84,7 @@ fun KnowledgeGraphOverlay(
             "BACKLINK" -> graph.edges.filter { it.kind == GraphEdgeKind.BACKLINK }
             "TAG" -> graph.edges.filter { it.kind == GraphEdgeKind.SHARED_TAG }
             "SEMANTIC" -> graph.edges.filter { it.kind == GraphEdgeKind.SEMANTIC }
+            "CONCEPT" -> graph.edges.filter { it.kind == GraphEdgeKind.CONCEPT_TRIPLE }
             else -> graph.edges
         }
     }
@@ -102,7 +111,7 @@ fun KnowledgeGraphOverlay(
                     color = Color.White,
                 )
                 Spacer(Modifier.width(8.dp))
-                listOf("ALL" to "All", "BACKLINK" to "Backlinks", "TAG" to "#Tags", "SEMANTIC" to "Semantic").forEach { (key, label) ->
+                listOf("ALL" to "All", "CONCEPT" to "Concepts", "BACKLINK" to "Backlinks", "TAG" to "#Tags", "SEMANTIC" to "Semantic").forEach { (key, label) ->
                     FilterChip(
                         selected = filterMode == key,
                         onClick = { filterMode = key },
@@ -170,6 +179,7 @@ fun KnowledgeGraphOverlay(
                             GraphEdgeKind.BACKLINK -> Color(0xFF39FF14) to null
                             GraphEdgeKind.SHARED_TAG -> Color(0xFFFFCA28).copy(alpha = 0.7f) to PathEffect.dashPathEffect(floatArrayOf(8f, 8f))
                             GraphEdgeKind.SEMANTIC -> Color(0xFF00E5FF).copy(alpha = 0.65f) to PathEffect.dashPathEffect(floatArrayOf(16f, 10f))
+                            GraphEdgeKind.CONCEPT_TRIPLE -> Color(0xFFCE93D8).copy(alpha = 0.85f) to null
                         }
                         drawLine(
                             color = edgeColor,
@@ -187,10 +197,14 @@ fun KnowledgeGraphOverlay(
                         val radius = when (node.kind) {
                             GraphNodeKind.PAGE -> if (isCurrent) 28f else 22f
                             GraphNodeKind.TAG -> 17f
+                            GraphNodeKind.CONCEPT -> 19f
+                            GraphNodeKind.FORMULA -> 18f
                         } * zoom.coerceIn(0.65f, 1.8f)
 
                         val fillColor = when {
                             isCurrent -> Color(0xFF39FF14)
+                            node.kind == GraphNodeKind.CONCEPT -> Color(0xFFAB47BC)
+                            node.kind == GraphNodeKind.FORMULA -> Color(0xFF00E5FF)
                             node.kind == GraphNodeKind.TAG -> Color(0xFFFFB300)
                             node.latexEquations.isNotBlank() -> Color(0xFF00E5FF)
                             else -> Color(0xFF5C6BC0)
@@ -227,6 +241,7 @@ fun KnowledgeGraphOverlay(
                         Text("● Active / Backlink", color = Color(0xFF39FF14), style = MaterialTheme.typography.labelSmall)
                         Text("● Math / Semantic", color = Color(0xFF00E5FF), style = MaterialTheme.typography.labelSmall)
                         Text("● #Tag", color = Color(0xFFFFCA28), style = MaterialTheme.typography.labelSmall)
+                        Text("● Concept", color = Color(0xFFCE93D8), style = MaterialTheme.typography.labelSmall)
                     }
                 }
 

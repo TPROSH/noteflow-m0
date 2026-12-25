@@ -9,12 +9,15 @@ import kotlin.math.sqrt
 enum class GraphNodeKind {
     PAGE,
     TAG,
+    CONCEPT,
+    FORMULA,
 }
 
 enum class GraphEdgeKind {
     BACKLINK,
     SHARED_TAG,
     SEMANTIC,
+    CONCEPT_TRIPLE,
 }
 
 data class KnowledgeNode(
@@ -54,6 +57,8 @@ object KnowledgeGraphEngine {
     fun buildGraph(
         manifest: NotebookManifest,
         indexedRecords: List<PageIndexRecord>,
+        persistedNodes: List<KrgNodeRecord> = emptyList(),
+        persistedEdges: List<KrgEdgeRecord> = emptyList(),
     ): KnowledgeGraphData {
         val byPageId = indexedRecords.associateBy { it.pageId }
         val nodes = mutableListOf<KnowledgeNode>()
@@ -150,6 +155,50 @@ object KnowledgeGraphEngine {
                         weight = sim.coerceIn(0.14f, 1f),
                     )
                 }
+            }
+        }
+
+        // Merge persisted SQLite KRG CONCEPT & FORMULA nodes + typed semantic triples
+        val pageIdSet = pageNodes.map { it.second.pageId }.toSet()
+        val existingNodeIds = nodes.map { it.id }.toMutableSet()
+        persistedNodes.forEach { kn ->
+            if (kn.isDeleted || kn.id in existingNodeIds) return@forEach
+            if (kn.sourcePageId.isNotBlank() && kn.sourcePageId !in pageIdSet) return@forEach
+            val mappedKind = when (kn.type) {
+                KrgNodeType.CONCEPT, KrgNodeType.ENTITY -> GraphNodeKind.CONCEPT
+                KrgNodeType.FORMULA -> GraphNodeKind.FORMULA
+                KrgNodeType.TAG -> GraphNodeKind.TAG
+                KrgNodeType.NOTE -> return@forEach
+            }
+            val srcPageIdx = pageNodes.firstOrNull { it.second.pageId == kn.sourcePageId }?.first
+            nodes += KnowledgeNode(
+                id = kn.id,
+                label = kn.label.take(22),
+                kind = mappedKind,
+                pageIndex = srcPageIdx,
+                pageId = kn.sourcePageId.takeIf { it.isNotBlank() },
+                preview = kn.summary,
+                latexEquations = if (kn.type == KrgNodeType.FORMULA) kn.summary else "",
+            )
+            existingNodeIds += kn.id
+        }
+        val existingEdgeKeys = edges.map { "${it.fromId}->${it.toId}:${it.kind}" }.toMutableSet()
+        persistedEdges.forEach { ke ->
+            if (ke.isDeleted) return@forEach
+            if (ke.sourceNodeId !in existingNodeIds || ke.targetNodeId !in existingNodeIds) return@forEach
+            val edgeKind = when (ke.relationType) {
+                KrgRelationType.MENTIONED_IN -> GraphEdgeKind.SHARED_TAG
+                KrgRelationType.RELATES_TO -> GraphEdgeKind.BACKLINK
+                else -> GraphEdgeKind.CONCEPT_TRIPLE
+            }
+            val key = "${ke.sourceNodeId}->${ke.targetNodeId}:$edgeKind"
+            if (existingEdgeKeys.add(key)) {
+                edges += KnowledgeEdge(
+                    fromId = ke.sourceNodeId,
+                    toId = ke.targetNodeId,
+                    kind = edgeKind,
+                    weight = ke.weight.coerceIn(0.3f, 1.0f),
+                )
             }
         }
 

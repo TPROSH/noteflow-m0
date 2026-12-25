@@ -47,15 +47,19 @@ class DriveSyncManager(private val context: Context) {
         private const val KEY_ROOT_FOLDER_ID = "cached_root_folder_id"
         private const val KEY_NOTEBOOKS_FOLDER_ID = "cached_notebooks_folder_id"
         private const val KEY_EXPORTS_FOLDER_ID = "cached_exports_folder_id"
+        private const val KEY_KRG_FOLDER_ID = "cached_krg_folder_id"
         private const val ROOT_FOLDER_NAME = "Student Notes"
         private const val NOTEBOOKS_SUBFOLDER = "Notebooks"
         private const val EXPORTS_SUBFOLDER = "Exports"
+        private const val KRG_SUBFOLDER = "KnowledgeGraph"
+        private const val KRG_FILE_NAME = "knowledge_graph.json"
 
         // Process-wide lock so overlapping auto-sync and manual sync can NEVER create duplicate folders
         private val syncMutex = Mutex()
     }
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val krgStore = KnowledgeGraphStore(context.applicationContext)
 
     sealed class AuthOutcome {
         data class Token(val accessToken: String) : AuthOutcome()
@@ -150,6 +154,59 @@ class DriveSyncManager(private val context: Context) {
         return Triple(rootId, notebooksId, exportsId)
     }
 
+    private fun resolveKrgFolderId(accessToken: String, rootId: String): String =
+        resolveCachedOrFindOrCreateFolder(
+            accessToken = accessToken,
+            prefKey = KEY_KRG_FOLDER_ID,
+            name = KRG_SUBFOLDER,
+            parentId = rootId,
+        )
+
+    /**
+     * Syncs the SQLite Knowledge Representation Graph (`knowledge_graph.json`) to
+     * `Drive/Student Notes/KnowledgeGraph/knowledge_graph.json` using Drive REST API v3
+     * with timestamp-based node/edge conflict resolution (`updatedAtMs` + `isDeleted` tombstones).
+     */
+    suspend fun syncKnowledgeGraphToDrive(accessToken: String): String = syncMutex.withLock {
+        withContext(Dispatchers.IO) {
+            val (rootId, _, _) = resolveSingleRootFolders(accessToken)
+            syncKnowledgeGraphInternal(accessToken, rootId)
+        }
+    }
+
+    private suspend fun syncKnowledgeGraphInternal(accessToken: String, rootId: String): String {
+        val krgFolderId = resolveKrgFolderId(accessToken, rootId)
+        val existingId = findFileOrFolderId(accessToken, KRG_FILE_NAME, isFolder = false, parentId = krgFolderId)
+
+        val mergedJson = if (existingId != null) {
+            val tempRemote = File(context.cacheDir, "krg_remote_${System.currentTimeMillis()}.json")
+            try {
+                downloadFile(accessToken, existingId, tempRemote)
+                krgStore.mergeRemoteJson(tempRemote.readText())
+            } finally {
+                tempRemote.delete()
+            }
+        } else {
+            krgStore.exportToJson()
+        }
+
+        val tempOut = File(context.cacheDir, "krg_upload_${System.currentTimeMillis()}.json")
+        return try {
+            tempOut.writeText(mergedJson)
+            val fileId = uploadOrUpdateFile(
+                accessToken = accessToken,
+                folderId = krgFolderId,
+                fileName = KRG_FILE_NAME,
+                mimeType = "application/json",
+                file = tempOut,
+            )
+            krgStore.recordDriveSyncState(fileId)
+            "Synced knowledge_graph.json to Drive/Student Notes/KnowledgeGraph"
+        } finally {
+            tempOut.delete()
+        }
+    }
+
     private fun resolveCachedOrFindOrCreateFolder(
         accessToken: String,
         prefKey: String,
@@ -198,7 +255,7 @@ class DriveSyncManager(private val context: Context) {
         withContext(Dispatchers.IO) {
             val displayTitle = (notebookTitleOverride ?: manifest.title).ifBlank { "My_Notebook" }
             val safeTitle = sanitizeDriveName(displayTitle)
-            val (_, notebooksFolderId, exportsRootId) = resolveSingleRootFolders(accessToken)
+            val (rootFolderId, notebooksFolderId, exportsRootId) = resolveSingleRootFolders(accessToken)
 
             val tempZip = File(context.cacheDir, "drive_sync_${System.currentTimeMillis()}.noteflow.zip")
             val tempPdf = File(context.cacheDir, "drive_export_${System.currentTimeMillis()}.pdf")
@@ -236,6 +293,7 @@ class DriveSyncManager(private val context: Context) {
                     )
                 }
 
+                runCatching { syncKnowledgeGraphInternal(accessToken, rootFolderId) }
                 markSyncedNow()
                 val pathLabel = if (folderPathSegments.isEmpty()) {
                     "Drive/Student Notes/Exports"
@@ -261,7 +319,7 @@ class DriveSyncManager(private val context: Context) {
         onProgress: (String) -> Unit = {},
     ): LibraryManifest = syncMutex.withLock {
         withContext(Dispatchers.IO) {
-            val (_, notebooksFolderId, exportsRootId) = resolveSingleRootFolders(accessToken)
+            val (rootFolderId, notebooksFolderId, exportsRootId) = resolveSingleRootFolders(accessToken)
             val folderCache = mutableMapOf<String, String>()
 
             onProgress("Mirroring ${libraryManifest.folders.size} folder(s) in Exports...")
@@ -319,6 +377,8 @@ class DriveSyncManager(private val context: Context) {
                 uploadOrUpdateFile(accessToken, notebooksFolderId, "library.json", "application/json", libFile)
             }
 
+            onProgress("Merging & syncing Knowledge Graph (knowledge_graph.json)...")
+            runCatching { syncKnowledgeGraphInternal(accessToken, rootFolderId) }
             markSyncedNow()
             finalManifest
         }
@@ -357,7 +417,7 @@ class DriveSyncManager(private val context: Context) {
         onProgress: (String) -> Unit = {},
     ): LibraryManifest = syncMutex.withLock {
         withContext(Dispatchers.IO) {
-            val (_, notebooksFolderId, _) = resolveSingleRootFolders(accessToken)
+            val (rootFolderId, notebooksFolderId, _) = resolveSingleRootFolders(accessToken)
             val libFileId = findFileOrFolderId(accessToken, "library.json", isFolder = false, parentId = notebooksFolderId)
                 ?: error("No library.json found in Drive/Student Notes/Notebooks yet. Run Sync All first.")
 
@@ -389,6 +449,8 @@ class DriveSyncManager(private val context: Context) {
                     }
                 }
             }
+            onProgress("Restoring Knowledge Graph from Drive...")
+            runCatching { syncKnowledgeGraphInternal(accessToken, rootFolderId) }
             restoredManifest
         }
     }

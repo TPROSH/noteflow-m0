@@ -34,6 +34,8 @@ data class SearchHit(
  */
 class SearchIndexDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
+    val krgStore: KnowledgeGraphStore = KnowledgeGraphStore(context.applicationContext)
+
     companion object {
         private const val DB_NAME = "student_notes_index_v2.db"
         private const val DB_VERSION = 2
@@ -117,6 +119,7 @@ class SearchIndexDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
                 db.endTransaction()
             }
         }
+        krgStore.indexPageIntoGraph(record)
     }
 
     suspend fun getPage(pageId: String): PageIndexRecord? = withContext(Dispatchers.IO) {
@@ -154,6 +157,7 @@ class SearchIndexDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
                 runCatching { db.delete("pages_fts", "page_id = ?", arrayOf(pageId)) }
             }
         }
+        krgStore.markPageDeleted(pageId)
     }
 
     suspend fun search(rawQuery: String): List<SearchHit> = withContext(Dispatchers.IO) {
