@@ -1,7 +1,6 @@
 package com.noteflow.m2
 
 import android.os.Bundle
-import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.MotionEvent
 import androidx.activity.ComponentActivity
@@ -28,8 +27,7 @@ class MainActivity : ComponentActivity() {
     private var activeTool by mutableStateOf(ActiveTool.PEN)
     private var cycleToolSignal by mutableIntStateOf(0)
 
-    private var isStylusDownOrHovering = false
-    private var lastStylusActivityMs = 0L
+    private val palmGuard = MotoPalmRejectionGuard()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -125,57 +123,21 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
-        for (i in 0 until ev.pointerCount) {
-            val t = ev.getToolType(i)
-            if (t == MotionEvent.TOOL_TYPE_STYLUS || t == MotionEvent.TOOL_TYPE_ERASER) {
-                when (ev.actionMasked) {
-                    MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
-                        isStylusDownOrHovering = true
-                        lastStylusActivityMs = SystemClock.uptimeMillis()
-                    }
-                    MotionEvent.ACTION_HOVER_EXIT -> {
-                        isStylusDownOrHovering = false
-                        lastStylusActivityMs = SystemClock.uptimeMillis()
-                    }
-                }
-                break
-            }
-        }
+        palmGuard.onGenericMotionEvent(ev)
         return super.dispatchGenericMotionEvent(ev)
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        var hasStylus = false
-        for (i in 0 until ev.pointerCount) {
-            val t = ev.getToolType(i)
-            if (t == MotionEvent.TOOL_TYPE_STYLUS || t == MotionEvent.TOOL_TYPE_ERASER) {
-                hasStylus = true
-                break
-            }
+        if (palmGuard.shouldBlockTouchEvent(
+                ev = ev,
+                stylusOnlyMode = stylusOnlyMode,
+                isOverlayOpen = isOverlayOpen,
+                canvasTopY = canvasTopY,
+                screenHeight = window.decorView.height,
+            )
+        ) {
+            return true
         }
-
-        if (hasStylus) {
-            lastStylusActivityMs = SystemClock.uptimeMillis()
-            isStylusDownOrHovering = ev.actionMasked != MotionEvent.ACTION_UP &&
-                ev.actionMasked != MotionEvent.ACTION_CANCEL
-            return super.dispatchTouchEvent(ev)
-        }
-
-        if (stylusOnlyMode && !isOverlayOpen && canvasTopY > 0f) {
-            val bottomSafeZone = window.decorView.height - 130f
-            val isInCanvas = ev.rawY >= canvasTopY && ev.rawY <= bottomSafeZone
-            if (isInCanvas) {
-                val now = SystemClock.uptimeMillis()
-                val inCooldown = isStylusDownOrHovering || (now - lastStylusActivityMs) < 250L
-                val isOversizedPalm = (0 until ev.pointerCount).any { idx ->
-                    ev.getTouchMajor(idx) > 135f
-                }
-                if (inCooldown || isOversizedPalm) {
-                    return true
-                }
-            }
-        }
-
         return super.dispatchTouchEvent(ev)
     }
 }

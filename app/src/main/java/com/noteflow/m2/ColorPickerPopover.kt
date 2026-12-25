@@ -466,7 +466,7 @@ fun ToolSettingsPopoverOverlay(
                                 onValueChange = { onPenSettingsChange(penSettings.copy(thickness = it)) },
                             )
 
-                            if (penSettings.brushKind == PenBrushKind.FOUNTAIN) {
+                            if (penSettings.brushKind == PenBrushKind.FOUNTAIN || penSettings.brushKind == PenBrushKind.CALLIGRAPHY) {
                                 Column {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
@@ -487,14 +487,53 @@ fun ToolSettingsPopoverOverlay(
                                 }
                             }
 
+                            if (penSettings.brushKind == PenBrushKind.CALLIGRAPHY) {
+                                Column {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text("Tip flatness", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                                        Text(
+                                            text = "${(penSettings.tipFlatness * 100f).toInt()}%",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Slider(
+                                        value = penSettings.tipFlatness,
+                                        onValueChange = { onPenSettingsChange(penSettings.copy(tipFlatness = it.coerceIn(0.15f, 0.95f))) },
+                                        valueRange = 0.15f..0.95f,
+                                    )
+                                }
+                                Column {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text("Nib angle", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                                        Text(
+                                            text = "${penSettings.nibAngleDeg.toInt()}°",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    Slider(
+                                        value = penSettings.nibAngleDeg,
+                                        onValueChange = { onPenSettingsChange(penSettings.copy(nibAngleDeg = it.coerceIn(0f, 90f))) },
+                                        valueRange = 0f..90f,
+                                    )
+                                }
+                            }
+
                             Column {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text("Stabilization", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                                    Text("Stabilization (One Euro)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
                                     Text(
-                                        text = if (penSettings.stabilization == 0) "0 (Raw 144Hz)" else "${penSettings.stabilization}%",
+                                        text = if (penSettings.stabilization == 0) "0% (Raw 144Hz)" else "${penSettings.stabilization}%",
                                         style = MaterialTheme.typography.labelMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
