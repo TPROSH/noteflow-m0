@@ -5,7 +5,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
-import androidx.compose.ui.graphics.toArgb
 import androidx.ink.brush.Brush
 import androidx.ink.brush.compose.createWithComposeColor
 import androidx.ink.strokes.MutableStrokeInputBatch
@@ -13,7 +12,6 @@ import androidx.ink.strokes.Stroke
 import androidx.ink.strokes.StrokeInput
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
@@ -34,6 +32,62 @@ object StrokeEraser {
             if (hypot(scratch.x - x, scratch.y - y) <= threshold) return true
         }
         return false
+    }
+
+    /**
+     * Tests whether an eraser point (x, y) intersects any rigid CanvasShape
+     * (straight line, rectangle, triangle, or ellipse) accounting for rotation.
+     */
+    fun hitsShape(shape: CanvasShape, x: Float, y: Float, radiusPx: Float = 28f): Boolean {
+        val pad = radiusPx + shape.strokeWidth * 0.5f
+        // Transform (x, y) into shape's local unrotated space around (centerX, centerY)
+        val rad = (-shape.rotationDegrees * PI / 180.0)
+        val dx = x - shape.centerX
+        val dy = y - shape.centerY
+        val lx = (dx * cos(rad) - dy * sin(rad)).toFloat()
+        val ly = (dx * sin(rad) + dy * cos(rad)).toFloat()
+
+        return when (shape.kind) {
+            ShapeKind.LINE -> {
+                distPointToSegment(
+                    px = lx,
+                    py = ly,
+                    ax = -shape.lineDx,
+                    ay = -shape.lineDy,
+                    bx = shape.lineDx,
+                    by = shape.lineDy,
+                ) <= pad
+            }
+            ShapeKind.RECTANGLE -> {
+                val hw = shape.width / 2f
+                val hh = shape.height / 2f
+                distPointToSegment(lx, ly, -hw, -hh, hw, -hh) <= pad ||
+                    distPointToSegment(lx, ly, hw, -hh, hw, hh) <= pad ||
+                    distPointToSegment(lx, ly, hw, hh, -hw, hh) <= pad ||
+                    distPointToSegment(lx, ly, -hw, hh, -hw, -hh) <= pad
+            }
+            ShapeKind.TRIANGLE -> {
+                val hw = shape.width / 2f
+                val hh = shape.height / 2f
+                distPointToSegment(lx, ly, 0f, -hh, hw, hh) <= pad ||
+                    distPointToSegment(lx, ly, hw, hh, -hw, hh) <= pad ||
+                    distPointToSegment(lx, ly, -hw, hh, 0f, -hh) <= pad
+            }
+            ShapeKind.ELLIPSE -> {
+                val rx = (shape.width / 2f).coerceAtLeast(10f)
+                val ry = (shape.height / 2f).coerceAtLeast(10f)
+                val normR = sqrt((lx / rx) * (lx / rx) + (ly / ry) * (ly / ry))
+                val avgR = (rx + ry) / 2f
+                abs(normR - 1f) * avgR <= pad
+            }
+        }
+    }
+
+    fun shapeIntersectsRect(shape: CanvasShape, rect: Rect): Boolean {
+        val hw = max(shape.width / 2f, abs(shape.lineDx)) + shape.strokeWidth
+        val hh = max(shape.height / 2f, abs(shape.lineDy)) + shape.strokeWidth
+        val sRect = Rect(shape.centerX - hw, shape.centerY - hh, shape.centerX + hw, shape.centerY + hh)
+        return sRect.overlaps(rect)
     }
 
     fun strokeBounds(stroke: Stroke): Rect? {
@@ -69,38 +123,52 @@ object StrokeEraser {
         }
         return false
     }
+
+    private fun distPointToSegment(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
+        val abx = bx - ax
+        val aby = by - ay
+        val lenSq = abx * abx + aby * aby
+        if (lenSq < 1e-4f) return hypot(px - ax, py - ay)
+        val t = (((px - ax) * abx + (py - ay) * aby) / lenSq).coerceIn(0f, 1f)
+        val cx = ax + t * abx
+        val cy = ay + t * aby
+        return hypot(px - cx, py - cy)
+    }
 }
 
 object ScribbleDetector {
 
     /**
-     * Detects rapid back-and-forth scribble gestures (>= 3 sharp direction reversals with
-     * dense path coverage) so Scribble-to-Erase removes crossed strokes without leaving Pen mode.
+     * Strict handwriting-safe scribble detector:
+     * Differentiates intentional back-and-forth scribble-to-erase from normal writing/signatures.
+     * Requires:
+     * 1. >= 6 sharp hairpin direction reversals (dot < -0.60, i.e., > 127° turn)
+     * 2. Dense path coverage (pathLen >= 3.6x bounding diagonal)
+     * 3. Back-and-forth re-crossing over the SAME span (sumAbsDx >= 3.6x width OR sumAbsDy >= 3.6x height),
+     *    whereas normal handwriting/names progress left-to-right (~1.2x–2.2x width).
      */
     fun detectScribbleRect(stroke: Stroke): Rect? {
         val inputs = stroke.inputs
         val n = inputs.size
-        if (n < 14) return null
+        if (n < 24) return null
 
-        val pts = ArrayList<Offset>(n)
         val scratch = StrokeInput()
-        for (i in 0 until n) {
-            inputs.populate(i, scratch)
-            pts.add(Offset(scratch.x, scratch.y))
-        }
-
-        // Subsample points at least 10px apart so micro-jitter doesn't count as reversals
         val sampled = ArrayList<Offset>()
-        sampled.add(pts.first())
-        for (p in pts) {
-            if (hypot(p.x - sampled.last().x, p.y - sampled.last().y) >= 10f) {
+        inputs.populate(0, scratch)
+        sampled.add(Offset(scratch.x, scratch.y))
+        for (i in 1 until n) {
+            inputs.populate(i, scratch)
+            val p = Offset(scratch.x, scratch.y)
+            if (hypot(p.x - sampled.last().x, p.y - sampled.last().y) >= 12f) {
                 sampled.add(p)
             }
         }
-        if (sampled.size < 6) return null
+        if (sampled.size < 10) return null
 
         var totalPathLen = 0f
-        var reversals = 0
+        var sumAbsDx = 0f
+        var sumAbsDy = 0f
+        var hairpinReversals = 0
         var prevDx = 0f
         var prevDy = 0f
         var hasPrev = false
@@ -110,7 +178,7 @@ object ScribbleDetector {
         var maxX = -Float.MAX_VALUE
         var maxY = -Float.MAX_VALUE
 
-        for (i in 0 until sampled.size) {
+        for (i in sampled.indices) {
             val p = sampled[i]
             minX = min(minX, p.x)
             minY = min(minY, p.y)
@@ -121,13 +189,15 @@ object ScribbleDetector {
                 val dy = p.y - sampled[i - 1].y
                 val len = hypot(dx, dy)
                 totalPathLen += len
+                sumAbsDx += abs(dx)
+                sumAbsDy += abs(dy)
                 if (len > 1f) {
                     val nx = dx / len
                     val ny = dy / len
                     if (hasPrev) {
                         val dot = prevDx * nx + prevDy * ny
-                        if (dot < -0.45f) {
-                            reversals++
+                        if (dot < -0.60f) {
+                            hairpinReversals++
                         }
                     }
                     prevDx = nx
@@ -140,9 +210,9 @@ object ScribbleDetector {
         val width = (maxX - minX).coerceAtLeast(1f)
         val height = (maxY - minY).coerceAtLeast(1f)
         val diag = hypot(width, height).coerceAtLeast(1f)
+        val reCrossesSpan = (sumAbsDx >= width * 3.6f) || (sumAbsDy >= height * 3.6f)
 
-        // A scribble has >= 3 sharp zig-zag reversals and path length >= 2.4x its bounding diagonal
-        return if (reversals >= 3 && totalPathLen >= diag * 2.4f && diag >= 28f) {
+        return if (hairpinReversals >= 6 && totalPathLen >= diag * 3.6f && reCrossesSpan && diag >= 42f) {
             Rect(minX, minY, maxX, maxY)
         } else {
             null
@@ -153,9 +223,9 @@ object ScribbleDetector {
 object ShapeRecognizer {
 
     /**
-     * Recognizes held/clean geometric strokes (Line, Circle/Ellipse, Rectangle, Triangle)
-     * when Hold-to-Draw Shape is enabled.
-     * Triggers when the user pauses at the end of a stroke (dwell >= 220ms) OR draws a very clean shape.
+     * Upgraded geometric shape snapper using closed-loop Douglas-Peucker simplification
+     * + Shoelace area fill-ratio + radial error:
+     * Accurately distinguishes Line, Circle/Ellipse, Rectangle/Square, and Triangle!
      */
     fun tryRecognizeShape(
         stroke: Stroke,
@@ -174,19 +244,18 @@ object ShapeRecognizer {
             times[i] = scratch.elapsedTimeMillis
         }
 
-        // Measure end-of-stroke dwell (hold)
+        // Require end-of-stroke dwell (hold >= 220ms)
         val endPt = pts.last()
         val endTime = times.last()
         var dwellStart = endTime
         for (i in n - 1 downTo 0) {
-            if (hypot(pts[i].x - endPt.x, pts[i].y - endPt.y) <= 18f) {
+            if (hypot(pts[i].x - endPt.x, pts[i].y - endPt.y) <= 20f) {
                 dwellStart = times[i]
             } else {
                 break
             }
         }
-        val heldMs = endTime - dwellStart
-        if (heldMs < 220L) return null
+        if (endTime - dwellStart < 220L) return null
 
         var minX = Float.MAX_VALUE
         var minY = Float.MAX_VALUE
@@ -209,9 +278,10 @@ object ShapeRecognizer {
 
         val start = pts.first()
         val endDist = hypot(endPt.x - start.x, endPt.y - start.y)
+        val colorArgb = android.graphics.Color.toArgb(stroke.brush.colorLong)
 
-        // 1. Straight line check (open stroke, path length close to direct distance)
-        if (endDist > diag * 0.65f && pathLen <= endDist * 1.18f) {
+        // 1. Straight Line
+        if (endDist > diag * 0.60f && pathLen <= endDist * 1.18f) {
             val cx = (start.x + endPt.x) / 2f
             val cy = (start.y + endPt.y) / 2f
             val dx = endPt.x - start.x
@@ -222,7 +292,7 @@ object ShapeRecognizer {
                 centerY = cy,
                 width = max(abs(dx), 40f),
                 height = max(abs(dy), 40f),
-                colorIntArgb = android.graphics.Color.toArgb(stroke.brush.colorLong),
+                colorIntArgb = colorArgb,
                 strokeWidth = stroke.brush.size.coerceIn(2f, 24f),
                 isDashed = isDashed,
                 lineDx = dx / 2f,
@@ -230,42 +300,62 @@ object ShapeRecognizer {
             )
         }
 
-        // Closed shape checks (start near end)
-        if (endDist <= diag * 0.42f && w >= 28f && h >= 28f) {
+        // 2. Closed Shapes (Rectangle / Square / Triangle / Circle / Ellipse)
+        if (endDist <= diag * 0.45f && w >= 28f && h >= 28f) {
             val cx = (minX + maxX) / 2f
             val cy = (minY + maxY) / 2f
             val rx = (w / 2f).coerceAtLeast(14f)
             val ry = (h / 2f).coerceAtLeast(14f)
 
-            // 2. Ellipse / Circle normalized radial error
+            // Shoelace area vs bounding-box area
+            var shoelace = 0f
+            for (i in pts.indices) {
+                val p1 = pts[i]
+                val p2 = pts[(i + 1) % pts.size]
+                shoelace += (p1.x * p2.y - p2.x * p1.y)
+            }
+            val polyArea = abs(shoelace) * 0.5f
+            val fillRatio = polyArea / (w * h)
+
+            // Normalized radial error to fitted ellipse
             var radialErrSum = 0f
             for (p in pts) {
                 val nx = (p.x - cx) / rx
                 val ny = (p.y - cy) / ry
-                val r = sqrt(nx * nx + ny * ny)
-                radialErrSum += abs(r - 1f)
+                radialErrSum += abs(sqrt(nx * nx + ny * ny) - 1f)
             }
             val meanRadialErr = radialErrSum / pts.size
 
-            // Count sharp corners to distinguish triangle vs rectangle vs ellipse
-            val corners = countCorners(pts, diag * 0.08f)
+            // Closed-loop Douglas-Peucker vertex count (includes start/end corner properly!)
+            val vertices = simplifyClosedPolygon(pts, epsilon = diag * 0.065f)
+            val vCount = vertices.size
 
             val kind = when {
-                meanRadialErr < 0.20f && corners <= 2 -> ShapeKind.ELLIPSE
-                corners == 3 -> ShapeKind.TRIANGLE
-                corners >= 4 -> ShapeKind.RECTANGLE
-                meanRadialErr < 0.28f -> ShapeKind.ELLIPSE
-                else -> ShapeKind.RECTANGLE
+                // Rectangle / Square: 4 vertices OR high box fill-ratio (> 0.83)
+                vCount == 4 || fillRatio >= 0.84f -> ShapeKind.RECTANGLE
+                // Triangle: 3 vertices AND clearly triangular fill-ratio (< 0.66)
+                vCount == 3 && fillRatio < 0.66f -> ShapeKind.TRIANGLE
+                // Circle / Ellipse: low radial error (< 0.145) and smooth (5+ vertices or mid fill ratio)
+                meanRadialErr < 0.145f -> ShapeKind.ELLIPSE
+                // Fallback by fill ratio
+                fillRatio < 0.62f -> ShapeKind.TRIANGLE
+                fillRatio >= 0.78f -> ShapeKind.RECTANGLE
+                else -> ShapeKind.ELLIPSE
             }
+
+            // Snap near-square rectangles & near-circle ellipses cleanly
+            val isNear1To1 = abs(w - h) / max(w, h) < 0.16f
+            val snappedW = if (isNear1To1 && (kind == ShapeKind.RECTANGLE || kind == ShapeKind.ELLIPSE)) (w + h) / 2f else w
+            val snappedH = if (isNear1To1 && (kind == ShapeKind.RECTANGLE || kind == ShapeKind.ELLIPSE)) (w + h) / 2f else h
 
             return CanvasShape(
                 kind = kind,
                 centerX = cx,
                 centerY = cy,
-                width = w,
-                height = h,
+                width = snappedW,
+                height = snappedH,
                 rotationDegrees = 0f,
-                colorIntArgb = android.graphics.Color.toArgb(stroke.brush.colorLong),
+                colorIntArgb = colorArgb,
                 strokeWidth = stroke.brush.size.coerceIn(2f, 24f),
                 isDashed = isDashed,
             )
@@ -274,38 +364,158 @@ object ShapeRecognizer {
         return null
     }
 
-    private fun countCorners(pts: List<Offset>, minSeg: Float): Int {
-        val poly = ArrayList<Offset>()
-        poly.add(pts.first())
-        for (p in pts) {
-            if (hypot(p.x - poly.last().x, p.y - poly.last().y) >= minSeg.coerceAtLeast(16f)) {
-                poly.add(p)
+    private fun simplifyClosedPolygon(pts: List<Offset>, epsilon: Float): List<Offset> {
+        if (pts.size < 4) return pts
+        // Find point farthest from first point to split closed loop into two open chains
+        val p0 = pts.first()
+        var farIdx = 0
+        var maxD = -1f
+        for (i in 1 until pts.size) {
+            val d = hypot(pts[i].x - p0.x, pts[i].y - p0.y)
+            if (d > maxD) {
+                maxD = d
+                farIdx = i
             }
         }
-        if (poly.size < 4) return 0
-        var corners = 0
-        for (i in 1 until poly.size - 1) {
-            val v1x = poly[i].x - poly[i - 1].x
-            val v1y = poly[i].y - poly[i - 1].y
-            val v2x = poly[i + 1].x - poly[i].x
-            val v2y = poly[i + 1].y - poly[i].y
-            val l1 = hypot(v1x, v1y)
-            val l2 = hypot(v2x, v2y)
-            if (l1 > 1f && l2 > 1f) {
-                val cosA = ((v1x * v2x + v1y * v2y) / (l1 * l2)).coerceIn(-1f, 1f)
-                if (cosA < 0.45f) corners++
+        val chain1 = douglasPeucker(pts.subList(0, farIdx + 1), epsilon)
+        val chain2 = douglasPeucker(pts.subList(farIdx, pts.size) + p0, epsilon)
+        val merged = (chain1.dropLast(1) + chain2.dropLast(1)).toMutableList()
+        // Merge nearly-collinear adjacent vertices (handles start/end seam cleanly)
+        var changed = true
+        while (changed && merged.size > 3) {
+            changed = false
+            for (i in merged.indices) {
+                val prev = merged[(i - 1 + merged.size) % merged.size]
+                val curr = merged[i]
+                val next = merged[(i + 1) % merged.size]
+                if (perpDist(curr, prev, next) < epsilon * 0.85f) {
+                    merged.removeAt(i)
+                    changed = true
+                    break
+                }
             }
         }
-        return corners
+        return merged
+    }
+
+    private fun douglasPeucker(pts: List<Offset>, epsilon: Float): List<Offset> {
+        if (pts.size < 3) return pts
+        var maxDist = 0f
+        var index = 0
+        val start = pts.first()
+        val end = pts.last()
+        for (i in 1 until pts.size - 1) {
+            val d = perpDist(pts[i], start, end)
+            if (d > maxDist) {
+                maxDist = d
+                index = i
+            }
+        }
+        return if (maxDist > epsilon) {
+            val left = douglasPeucker(pts.subList(0, index + 1), epsilon)
+            val right = douglasPeucker(pts.subList(index, pts.size), epsilon)
+            left.dropLast(1) + right
+        } else {
+            listOf(start, end)
+        }
+    }
+
+    private fun perpDist(p: Offset, a: Offset, b: Offset): Float {
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        val len = hypot(dx, dy)
+        if (len < 1e-4f) return hypot(p.x - a.x, p.y - a.y)
+        return abs(dy * p.x - dx * p.y + b.x * a.y - b.y * a.x) / len
+    }
+}
+
+object LassoEngine {
+
+    fun isPointInPolygon(pt: Offset, polygon: List<Offset>): Boolean {
+        if (polygon.size < 3) return false
+        var inside = false
+        var j = polygon.lastIndex
+        for (i in polygon.indices) {
+            val xi = polygon[i].x
+            val yi = polygon[i].y
+            val xj = polygon[j].x
+            val yj = polygon[j].y
+            val intersect = ((yi > pt.y) != (yj > pt.y)) &&
+                (pt.x < (xj - xi) * (pt.y - yi) / ((yj - yi).takeIf { abs(it) > 1e-5f } ?: 1e-5f) + xi)
+            if (intersect) inside = !inside
+            j = i
+        }
+        return inside
+    }
+
+    fun isStrokeSelectedByPolygon(stroke: Stroke, polygon: List<Offset>): Boolean {
+        val inputs = stroke.inputs
+        if (inputs.size == 0) return false
+        val scratch = StrokeInput()
+        var hits = 0
+        val step = max(1, inputs.size / 12)
+        var checked = 0
+        var i = 0
+        while (i < inputs.size) {
+            inputs.populate(i, scratch)
+            checked++
+            if (isPointInPolygon(Offset(scratch.x, scratch.y), polygon)) hits++
+            i += step
+        }
+        return checked > 0 && hits * 2 >= checked
+    }
+
+    fun translateStroke(stroke: Stroke, dx: Float, dy: Float): Stroke {
+        val inputs = stroke.inputs
+        val scratch = StrokeInput()
+        val out = MutableStrokeInputBatch()
+        for (i in 0 until inputs.size) {
+            inputs.populate(i, scratch)
+            out.add(
+                scratch.toolType,
+                scratch.x + dx,
+                scratch.y + dy,
+                scratch.elapsedTimeMillis,
+                pressure = scratch.pressure,
+                tiltRadians = scratch.tiltRadians,
+                orientationRadians = scratch.orientationRadians,
+            )
+        }
+        return Stroke(brush = stroke.brush, inputs = out)
+    }
+
+    fun scaleStroke(stroke: Stroke, pivotX: Float, pivotY: Float, scaleX: Float, scaleY: Float): Stroke {
+        val inputs = stroke.inputs
+        val scratch = StrokeInput()
+        val out = MutableStrokeInputBatch()
+        for (i in 0 until inputs.size) {
+            inputs.populate(i, scratch)
+            out.add(
+                scratch.toolType,
+                pivotX + (scratch.x - pivotX) * scaleX,
+                pivotY + (scratch.y - pivotY) * scaleY,
+                scratch.elapsedTimeMillis,
+                pressure = scratch.pressure,
+                tiltRadians = scratch.tiltRadians,
+                orientationRadians = scratch.orientationRadians,
+            )
+        }
+        return Stroke(brush = stroke.brush, inputs = out)
+    }
+
+    fun recolorStroke(stroke: Stroke, newColorArgb: Int): Stroke {
+        val brush = Brush.createWithComposeColor(
+            family = stroke.brush.family,
+            color = Color(newColorArgb),
+            size = stroke.brush.size,
+            epsilon = stroke.brush.epsilon,
+        )
+        return Stroke(brush = brush, inputs = stroke.inputs)
     }
 }
 
 object StrokeStabilizer {
 
-    /**
-     * Applies optional 1-Euro-inspired tremor-damping smoothing to a completed stroke
-     * ONLY when stabilization > 0, keeping 0 at raw Jetpack Ink 1.0 latency/geometry.
-     */
     fun smoothIfNeeded(stroke: Stroke, stabilization: Int): Stroke {
         if (stabilization <= 0) return stroke
         val inputs = stroke.inputs
@@ -354,25 +564,17 @@ object StrokeStabilizer {
 
 object SmartColorInverter {
 
-    /**
-     * Smart PDF dark-mode ColorMatrix: inverts luminance (white paper -> dark charcoal)
-     * while preserving color saturation cleanly.
-     */
     val pdfDarkColorFilter: ColorFilter = ColorFilter.colorMatrix(
         ColorMatrix(
             floatArrayOf(
-                -0.88f, 0f, 0f, 0f, 232f,
-                0f, -0.88f, 0f, 0f, 232f,
-                0f, 0f, -0.88f, 0f, 232f,
+                -0.95f, 0f, 0f, 0f, 245f,
+                0f, -0.95f, 0f, 0f, 245f,
+                0f, 0f, -0.95f, 0f, 245f,
                 0f, 0f, 0f, 1f, 0f,
             ),
         ),
     )
 
-    /**
-     * Inverts near-black <-> near-white ink automatically when switching Dark/Light mode,
-     * while keeping vivid colors (neon green, red, orange, yellow, blue, purple) untouched.
-     */
     fun adaptInkColorForTheme(argb: Int, darkMode: Boolean): Int {
         val a = (argb ushr 24) and 0xFF
         val r = (argb ushr 16) and 0xFF

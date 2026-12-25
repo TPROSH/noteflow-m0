@@ -11,12 +11,10 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -28,12 +26,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,19 +39,21 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Backup
-import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Flare
+import androidx.compose.material.icons.filled.Gesture
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.LayersClear
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenWith
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PanTool
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
@@ -79,27 +77,32 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -109,6 +112,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -122,14 +126,11 @@ import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import androidx.ink.strokes.Stroke
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.atan2
-import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 private data class ForegroundHistorySnapshot(
     val manifest: NotebookManifest,
@@ -140,6 +141,7 @@ private data class ForegroundHistorySnapshot(
 @Composable
 fun M2NotebookScreen(
     stylusOnlyMode: Boolean,
+    cycleToolSignal: Int,
     onStylusOnlyToggle: (Boolean) -> Unit,
     onCanvasTopYChanged: (Float) -> Unit,
     onOverlayOpenChanged: (Boolean) -> Unit,
@@ -150,6 +152,7 @@ fun M2NotebookScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
 
     val store = remember { NotebookStore(context) }
     val importer = remember { ImportConverter(context, store) }
@@ -183,10 +186,13 @@ fun M2NotebookScreen(
     var showZoomPopover by remember { mutableStateOf(false) }
     var showGoToPage by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
+    var showRecolorDialog by remember { mutableStateOf(false) }
     var insertPlacement by remember { mutableStateOf(InsertPlacement.AFTER_CURRENT) }
 
-    // Selected interactive overlay (shape or floating image)
-    var selectedShapeId by remember { mutableStateOf<String?>(null) }
+    // Lasso / Free-Selection state (can hold multiple strokes, shapes, and images)
+    var lassoPolygon by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    var selectedStrokeIndices by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var selectedShapeIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedImageId by remember { mutableStateOf<String?>(null) }
     var croppingImage by remember { mutableStateOf<PageImageOverlay?>(null) }
 
@@ -205,28 +211,51 @@ fun M2NotebookScreen(
         label = "zoomScale",
     )
 
-    // Current rendered page + eraser cursor + fading laser trail
+    // Current rendered page + eraser cursor + smooth fading laser
     var renderedPage by remember { mutableStateOf<LoadedPageRender?>(null) }
     var eraserCursor by remember { mutableStateOf<Offset?>(null) }
     var laserPoints by remember { mutableStateOf<List<LaserPoint>>(emptyList()) }
     var laserNowMs by remember { mutableLongStateOf(SystemClock.uptimeMillis()) }
     var currentLaserStrokeId by remember { mutableLongStateOf(1L) }
 
-    // Notify MainActivity
-    LaunchedEffect(showPageManager, showZoomPopover, showGoToPage, showToolPopover, croppingImage) {
+    fun clearSelection() {
+        lassoPolygon = emptyList()
+        selectedStrokeIndices = emptySet()
+        selectedShapeIds = emptySet()
+        selectedImageId = null
+    }
+
+    fun cycleToNextTool() {
+        val next = activeTool.nextTool()
+        activeTool = next
+        showToolPopover = false
+        if (next != ActiveTool.LASSO) clearSelection()
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar("Tool: ${next.label}")
+        }
+    }
+
+    // Respond to stylus button cycle signal from MainActivity
+    LaunchedEffect(cycleToolSignal) {
+        if (cycleToolSignal > 0) cycleToNextTool()
+    }
+
+    LaunchedEffect(showPageManager, showZoomPopover, showGoToPage, showToolPopover, showRecolorDialog, croppingImage) {
         onOverlayOpenChanged(
-            showPageManager || showZoomPopover || showGoToPage || showToolPopover || croppingImage != null,
+            showPageManager || showZoomPopover || showGoToPage || showToolPopover || showRecolorDialog || croppingImage != null,
         )
     }
     LaunchedEffect(activeTool) { onActiveToolChanged(activeTool) }
     LaunchedEffect(isFrameLocked) { onFrameLockedChanged(isFrameLocked) }
 
-    // Fading Laser Pen animation ticker (~60fps while points exist)
+    // Smooth Fading Laser ticker (honors each point's configured 0s..10s holdDurationMs + 600ms smooth fade)
     LaunchedEffect(laserPoints.isNotEmpty()) {
         while (laserPoints.isNotEmpty()) {
             val now = SystemClock.uptimeMillis()
             laserNowMs = now
-            val alive = laserPoints.filter { now - it.timestampMs < 1400L }
+            val alive = laserPoints.filter { now - it.timestampMs < (it.holdDurationMs + 600L) }
             if (alive.size != laserPoints.size) {
                 laserPoints = alive
             }
@@ -234,7 +263,7 @@ fun M2NotebookScreen(
         }
     }
 
-    // Load saved manifest + first page data on launch
+    // Load saved manifest + first page on launch
     LaunchedEffect(Unit) {
         val loaded = store.loadManifest()
         val safeIdx = loaded.activePageIndex.coerceIn(0, (loaded.pages.size - 1).coerceAtLeast(0))
@@ -269,12 +298,10 @@ fun M2NotebookScreen(
         combined.map { SmartColorInverter.adaptStrokeForTheme(it, manifest.darkMode) }
     }
 
-    // Load page bitmap, strokes, overlays, overlay bitmaps, and prefetch ±2 nearby pages
     LaunchedEffect(isInitialized, activePage.id, activePage.sourceAssetName, activePage.sourcePageIndex) {
         if (!isInitialized) return@LaunchedEffect
         pendingStrokes = emptyList()
-        selectedShapeId = null
-        selectedImageId = null
+        clearSelection()
         if (!strokesByPage.containsKey(activePage.id)) {
             strokesByPage = strokesByPage + (activePage.id to store.loadPageStrokes(activePage.id))
         }
@@ -282,12 +309,9 @@ fun M2NotebookScreen(
             overlaysByPage = overlaysByPage + (activePage.id to store.loadPageOverlays(activePage.id))
         }
         renderedPage = bitmapCache.renderFullPage(activePage)
-        scope.launch {
-            bitmapCache.prefetchNearby(manifest.pages, manifest.activePageIndex)
-        }
+        scope.launch { bitmapCache.prefetchNearby(manifest.pages, manifest.activePageIndex) }
     }
 
-    // Ensure overlay image bitmaps are loaded into RAM cache
     LaunchedEffect(activePageOverlays.images) {
         activePageOverlays.images.forEach { img ->
             if (!overlayBitmaps.containsKey(img.assetName)) {
@@ -302,10 +326,7 @@ fun M2NotebookScreen(
         if (scale <= 1.01f || canvasSize.width <= 0 || canvasSize.height <= 0) return Offset.Zero
         val maxX = (canvasSize.width * (scale - 1f)) / 2f + 48f
         val maxY = (canvasSize.height * (scale - 1f)) / 2f + 48f
-        return Offset(
-            x = offset.x.coerceIn(-maxX, maxX),
-            y = offset.y.coerceIn(-maxY, maxY),
-        )
+        return Offset(offset.x.coerceIn(-maxX, maxX), offset.y.coerceIn(-maxY, maxY))
     }
 
     fun buildForegroundMap(source: Map<String, PageOverlayData>): Map<String, PageOverlayData> =
@@ -346,12 +367,8 @@ fun M2NotebookScreen(
     ) {
         scope.launch {
             store.saveManifest(newManifest)
-            if (pageIdToSave != null && strokes != null) {
-                store.savePageStrokes(pageIdToSave, strokes)
-            }
-            if (pageIdToSave != null && overlays != null) {
-                store.savePageOverlays(pageIdToSave, overlays)
-            }
+            if (pageIdToSave != null && strokes != null) store.savePageStrokes(pageIdToSave, strokes)
+            if (pageIdToSave != null && overlays != null) store.savePageOverlays(pageIdToSave, overlays)
         }
     }
 
@@ -370,9 +387,7 @@ fun M2NotebookScreen(
         val nextManifest = manifest.copy(pages = updated, activePageIndex = insertIdx)
         manifest = nextManifest
         persistState(nextManifest)
-        scope.launch {
-            snackbarHostState.showSnackbar("Added ${newPages.size} page(s) (${insertPlacement.label})")
-        }
+        scope.launch { snackbarHostState.showSnackbar("Added ${newPages.size} page(s) (${insertPlacement.label})") }
     }
 
     fun jumpToPageIndex(newIndex: Int) {
@@ -396,6 +411,7 @@ fun M2NotebookScreen(
         manifest = prev.manifest
         strokesByPage = prev.strokesByPage
         overlaysByPage = restoreForegroundWithEmbeddedPreserved(prev.foregroundOverlaysByPage)
+        clearSelection()
         val pid = manifest.pages[manifest.activePageIndex].id
         persistState(manifest, pid, strokesByPage[pid].orEmpty(), overlaysByPage[pid] ?: PageOverlayData())
     }
@@ -411,15 +427,44 @@ fun M2NotebookScreen(
         manifest = next.manifest
         strokesByPage = next.strokesByPage
         overlaysByPage = restoreForegroundWithEmbeddedPreserved(next.foregroundOverlaysByPage)
+        clearSelection()
         val pid = manifest.pages[manifest.activePageIndex].id
         persistState(manifest, pid, strokesByPage[pid].orEmpty(), overlaysByPage[pid] ?: PageOverlayData())
     }
 
     fun updateActiveOverlays(transform: (PageOverlayData) -> PageOverlayData, recordUndo: Boolean = true) {
         if (recordUndo) pushUndoSnapshot()
-        val nextData = transform(activePageOverlays)
+        val current = overlaysByPage[activePage.id] ?: PageOverlayData()
+        val nextData = transform(current)
         overlaysByPage = overlaysByPage + (activePage.id to nextData)
         persistState(manifest, activePage.id, overlays = nextData)
+    }
+
+    // Compute combined bounding box of all currently selected strokes & shapes (for Lasso move/resize)
+    val selectionBounds: Rect? = remember(selectedStrokeIndices, selectedShapeIds, activePageStrokes, activePageOverlays.shapes) {
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        var any = false
+
+        selectedStrokeIndices.forEach { idx ->
+            activePageStrokes.getOrNull(idx)?.let { st ->
+                StrokeEraser.strokeBounds(st)?.let { r ->
+                    minX = min(minX, r.left); minY = min(minY, r.top)
+                    maxX = max(maxX, r.right); maxY = max(maxY, r.bottom)
+                    any = true
+                }
+            }
+        }
+        activePageOverlays.shapes.filter { it.id in selectedShapeIds }.forEach { sh ->
+            val hw = max(sh.width / 2f, abs(sh.lineDx))
+            val hh = max(sh.height / 2f, abs(sh.lineDy))
+            minX = min(minX, sh.centerX - hw); minY = min(minY, sh.centerY - hh)
+            maxX = max(maxX, sh.centerX + hw); maxY = max(maxY, sh.centerY + hh)
+            any = true
+        }
+        if (any) Rect(minX - 16f, minY - 16f, maxX + 16f, maxY + 16f) else null
     }
 
     // SAF Pickers
@@ -441,6 +486,7 @@ fun M2NotebookScreen(
         }
     }
 
+    // Crash-safe image insertion onto current page + auto-switch to Select tool so user can move/crop immediately
     val insertOverlayImageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch {
@@ -448,11 +494,17 @@ fun M2NotebookScreen(
                     val w = canvasSize.width.toFloat().coerceAtLeast(800f)
                     val h = canvasSize.height.toFloat().coerceAtLeast(1000f)
                     val overlay = importer.importOverlayImage(uri, w, h)
+                    bitmapCache.loadOverlayBitmap(overlay.assetName)?.let { bmp ->
+                        overlayBitmaps = overlayBitmaps + (overlay.assetName to bmp)
+                    }
                     updateActiveOverlays({ it.copy(images = it.images + overlay) })
+                    clearSelection()
                     selectedImageId = overlay.id
-                    selectedShapeId = null
-                    snackbarHostState.showSnackbar("Image added — drag to move, crop, or Embed to Background")
-                }.onFailure { snackbarHostState.showSnackbar("Could not insert image: ${it.localizedMessage}") }
+                    activeTool = ActiveTool.LASSO
+                    snackbarHostState.showSnackbar("Image added — drag to move, resize, crop, or Embed to Background")
+                }.onFailure { err ->
+                    snackbarHostState.showSnackbar("Could not insert image: ${err.localizedMessage ?: "Unsupported format"}")
+                }
             }
         }
     }
@@ -480,6 +532,7 @@ fun M2NotebookScreen(
                     overlaysByPage = mapOf(pid to store.loadPageOverlays(pid))
                     undoStack = emptyList()
                     redoStack = emptyList()
+                    clearSelection()
                     renderedPage = bitmapCache.renderFullPage(manifest.pages[safeIdx])
                     snackbarHostState.showSnackbar("Backup restored (${manifest.pages.size} pages)")
                 }.onFailure { snackbarHostState.showSnackbar("Restore failed: ${it.localizedMessage}") }
@@ -487,32 +540,38 @@ fun M2NotebookScreen(
         }
     }
 
-    // Active Jetpack Ink 1.0.0 Brush
+    // Active Jetpack Ink 1.0.0 Brush (fixed with rememberUpdatedState so Highlighter & color changes apply immediately!)
     val currentInkBrush = remember(activeTool, penSettings, highlighterSettings, manifest.darkMode) {
-        when (activeTool) {
-            ActiveTool.HIGHLIGHTER -> Brush.createWithComposeColor(
+        if (activeTool == ActiveTool.HIGHLIGHTER) {
+            Brush.createWithComposeColor(
                 family = StockBrushes.highlighter(),
-                color = Color(highlighterSettings.colorArgb).copy(alpha = 0.42f),
-                size = highlighterSettings.thickness,
+                color = Color(highlighterSettings.colorArgb).copy(alpha = 0.45f),
+                size = highlighterSettings.thickness.coerceIn(10f, 64f),
                 epsilon = 0.25f,
             )
-            else -> {
-                val family = when {
-                    penSettings.lineStyle == LineStyle.DASHED -> StockBrushes.dashedLine()
-                    penSettings.brushKind == PenBrushKind.BALL -> StockBrushes.marker()
-                    else -> StockBrushes.pressurePen()
-                }
-                val sizeBoost = if (penSettings.brushKind == PenBrushKind.CALLIGRAPHY) 1.25f else 1.0f
-                val adaptedColor = SmartColorInverter.adaptInkColorForTheme(penSettings.colorArgb, manifest.darkMode)
-                Brush.createWithComposeColor(
-                    family = family,
-                    color = Color(adaptedColor),
-                    size = (penSettings.thickness * sizeBoost).coerceIn(1f, 60f),
-                    epsilon = if (penSettings.stabilization > 0) 0.25f else 0.1f,
-                )
+        } else {
+            val family = when {
+                penSettings.lineStyle == LineStyle.DASHED -> StockBrushes.dashedLine()
+                penSettings.brushKind == PenBrushKind.BALL -> StockBrushes.marker()
+                else -> StockBrushes.pressurePen()
             }
+            val sizeBoost = if (penSettings.brushKind == PenBrushKind.CALLIGRAPHY) 1.25f else 1.0f
+            val adaptedColor = SmartColorInverter.adaptInkColorForTheme(penSettings.colorArgb, manifest.darkMode)
+            Brush.createWithComposeColor(
+                family = family,
+                color = Color(adaptedColor),
+                size = (penSettings.thickness * sizeBoost).coerceIn(1f, 60f),
+                epsilon = if (penSettings.stabilization > 0) 0.25f else 0.1f,
+            )
         }
     }
+    val latestInkBrush by rememberUpdatedState(currentInkBrush)
+    val latestActiveTool by rememberUpdatedState(activeTool)
+    val latestPenSettings by rememberUpdatedState(penSettings)
+    val latestActivePage by rememberUpdatedState(activePage)
+    val latestStrokesByPage by rememberUpdatedState(strokesByPage)
+    val latestOverlaysByPage by rememberUpdatedState(overlaysByPage)
+    val latestManifest by rememberUpdatedState(manifest)
 
     val canvasStrokeRenderer = remember { CanvasStrokeRenderer.create() }
     val identityMatrix = remember { AndroidMatrix() }
@@ -533,35 +592,39 @@ fun M2NotebookScreen(
         )
     }
 
-    fun handleCanvasTap(tapOffset: Offset) {
+    fun handleCanvasSingleTap(tapOffset: Offset) {
         val pagePt = screenToPageCoords(tapOffset)
 
-        // 1. Check floating image hit
-        val hitImg = activePageOverlays.images
-            .filterNot { it.isEmbeddedInBackground }
-            .lastOrNull { img ->
-                abs(pagePt.x - img.centerX) <= img.width / 2f &&
-                    abs(pagePt.y - img.centerY) <= img.height / 2f
-            }
+        // 1. Check images (in LASSO mode, even embedded background images can be tapped to select/un-embed!)
+        val candidateImages = if (activeTool == ActiveTool.LASSO) {
+            activePageOverlays.images
+        } else {
+            activePageOverlays.images.filterNot { it.isEmbeddedInBackground }
+        }
+        val hitImg = candidateImages.lastOrNull { img ->
+            abs(pagePt.x - img.centerX) <= img.width / 2f &&
+                abs(pagePt.y - img.centerY) <= img.height / 2f
+        }
         if (hitImg != null) {
+            clearSelection()
             selectedImageId = hitImg.id
-            selectedShapeId = null
+            activeTool = ActiveTool.LASSO
             return
         }
 
-        // 2. Check snapped shape hit
+        // 2. Check snapped shapes
         val hitShape = activePageOverlays.shapes.lastOrNull { sh ->
-            abs(pagePt.x - sh.centerX) <= (sh.width / 2f + 22f) &&
-                abs(pagePt.y - sh.centerY) <= (sh.height / 2f + 22f)
+            StrokeEraser.hitsShape(sh, pagePt.x, pagePt.y, radiusPx = 30f) ||
+                (abs(pagePt.x - sh.centerX) <= sh.width / 2f && abs(pagePt.y - sh.centerY) <= sh.height / 2f)
         }
         if (hitShape != null) {
-            selectedShapeId = hitShape.id
-            selectedImageId = null
+            clearSelection()
+            selectedShapeIds = setOf(hitShape.id)
+            activeTool = ActiveTool.LASSO
             return
         }
 
-        selectedImageId = null
-        selectedShapeId = null
+        clearSelection()
 
         // 3. Check Android 16 PDF GotoLinks
         val pageData = renderedPage ?: return
@@ -619,7 +682,7 @@ fun M2NotebookScreen(
                     .fillMaxSize()
                     .statusBarsPadding(),
             ) {
-                // PERMANENTLY PINNED TOP TOOLBAR (zIndex 10f so zoomed canvas NEVER covers it)
+                // PERMANENTLY PINNED TOP TOOLBAR (zIndex 10f)
                 Surface(
                     tonalElevation = 4.dp,
                     shadowElevation = 6.dp,
@@ -640,15 +703,15 @@ fun M2NotebookScreen(
                             Icon(Icons.Default.GridView, contentDescription = "Page Manager")
                         }
 
-                        // Pen (tap when active opens Notewise Pen + Grid/Spectrum popover)
+                        // 1. Pen
                         FilterChip(
                             selected = activeTool == ActiveTool.PEN,
                             onClick = {
-                                if (activeTool == ActiveTool.PEN) {
-                                    showToolPopover = !showToolPopover
-                                } else {
+                                if (activeTool == ActiveTool.PEN) showToolPopover = !showToolPopover
+                                else {
                                     activeTool = ActiveTool.PEN
                                     showToolPopover = false
+                                    clearSelection()
                                 }
                             },
                             leadingIcon = {
@@ -663,15 +726,15 @@ fun M2NotebookScreen(
                             label = { Text("Pen") },
                         )
 
-                        // Highlighter
+                        // 2. Highlighter
                         FilterChip(
                             selected = activeTool == ActiveTool.HIGHLIGHTER,
                             onClick = {
-                                if (activeTool == ActiveTool.HIGHLIGHTER) {
-                                    showToolPopover = !showToolPopover
-                                } else {
+                                if (activeTool == ActiveTool.HIGHLIGHTER) showToolPopover = !showToolPopover
+                                else {
                                     activeTool = ActiveTool.HIGHLIGHTER
                                     showToolPopover = false
+                                    clearSelection()
                                 }
                             },
                             leadingIcon = {
@@ -685,26 +748,27 @@ fun M2NotebookScreen(
                             label = { Text("Highlight") },
                         )
 
-                        // Eraser
+                        // 3. Eraser (erases both handwriting AND rigid shapes)
                         FilterChip(
                             selected = activeTool == ActiveTool.ERASER,
                             onClick = {
                                 activeTool = ActiveTool.ERASER
                                 showToolPopover = false
+                                clearSelection()
                             },
                             leadingIcon = { Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp)) },
                             label = { Text("Eraser") },
                         )
 
-                        // Fading Laser Pen
+                        // 4. Smooth Laser Pen (with 0s–10s vanish delay)
                         FilterChip(
                             selected = activeTool == ActiveTool.LASER,
                             onClick = {
-                                if (activeTool == ActiveTool.LASER) {
-                                    showToolPopover = !showToolPopover
-                                } else {
+                                if (activeTool == ActiveTool.LASER) showToolPopover = !showToolPopover
+                                else {
                                     activeTool = ActiveTool.LASER
                                     showToolPopover = false
+                                    clearSelection()
                                 }
                             },
                             leadingIcon = {
@@ -718,12 +782,24 @@ fun M2NotebookScreen(
                             label = { Text("Laser") },
                         )
 
-                        // Links / Hand
+                        // 5. Free-Selection / Lasso Tool (move, resize, recolor, crop, embed images)
+                        FilterChip(
+                            selected = activeTool == ActiveTool.LASSO,
+                            onClick = {
+                                activeTool = ActiveTool.LASSO
+                                showToolPopover = false
+                            },
+                            leadingIcon = { Icon(Icons.Default.Gesture, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("Select") },
+                        )
+
+                        // 6. Links / Hand
                         FilterChip(
                             selected = activeTool == ActiveTool.HAND_LINK,
                             onClick = {
                                 activeTool = ActiveTool.HAND_LINK
                                 showToolPopover = false
+                                clearSelection()
                             },
                             leadingIcon = { Icon(Icons.Default.PanTool, contentDescription = null, modifier = Modifier.size(16.dp)) },
                             label = { Text("Links") },
@@ -734,7 +810,6 @@ fun M2NotebookScreen(
                             Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Insert Image on Page")
                         }
 
-                        // Undo / Redo (Layer-aware)
                         val undoTint by animateColorAsState(
                             if (undoStack.isNotEmpty()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f),
                             label = "undoTint",
@@ -750,7 +825,7 @@ fun M2NotebookScreen(
                             Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = redoTint)
                         }
 
-                        // Dark Mode Toggle
+                        // Dark / Light Theme Toggle (Sun / Moon)
                         IconButton(
                             onClick = {
                                 val next = manifest.copy(darkMode = !manifest.darkMode)
@@ -760,7 +835,7 @@ fun M2NotebookScreen(
                         ) {
                             Icon(
                                 imageVector = if (manifest.darkMode) Icons.Default.LightMode else Icons.Default.DarkMode,
-                                contentDescription = "Toggle Dark Mode",
+                                contentDescription = "Toggle Dark/Light Mode",
                             )
                         }
 
@@ -774,7 +849,7 @@ fun M2NotebookScreen(
                             enabled = manifest.activePageIndex < manifest.pages.size - 1,
                         ) { Text("Next") }
 
-                        // Overflow menu: Import PDF, PDF Dark Inversion, Palm Rejection, Backup/Restore ZIP
+                        // Overflow Menu
                         Box {
                             IconButton(onClick = { showOverflowMenu = true }) {
                                 Icon(Icons.Default.MoreVert, contentDescription = "More options")
@@ -808,9 +883,15 @@ fun M2NotebookScreen(
                                     leadingIcon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null) },
                                     onClick = {
                                         showOverflowMenu = false
-                                        val next = manifest.copy(invertPdfInDarkMode = !manifest.invertPdfInDarkMode)
+                                        val nextVal = !manifest.invertPdfInDarkMode
+                                        val next = manifest.copy(invertPdfInDarkMode = nextVal)
                                         manifest = next
                                         persistState(next)
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(
+                                                if (nextVal) "PDF & Page Image Dark Inversion: ON" else "PDF & Page Image Dark Inversion: OFF",
+                                            )
+                                        }
                                     },
                                 )
                                 DropdownMenuItem(
@@ -840,7 +921,7 @@ fun M2NotebookScreen(
                                 )
                                 HorizontalDivider()
                                 DropdownMenuItem(
-                                    text = { Text("API ${Build.VERSION.SDK_INT} | Links: ${renderedPage?.gotoLinks?.size ?: 0} | ${usedRamMb}MB") },
+                                    text = { Text("M2.1 | API ${Build.VERSION.SDK_INT} | Links: ${renderedPage?.gotoLinks?.size ?: 0} | ${usedRamMb}MB") },
                                     enabled = false,
                                     onClick = {},
                                 )
@@ -849,22 +930,21 @@ fun M2NotebookScreen(
                     }
                 }
 
-                // CLIPPED MAIN CANVAS AREA (stays strictly below Top Toolbar at 100%–400% zoom)
+                // CLIPPED MAIN CANVAS AREA
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .clipToBounds()
                         .zIndex(0f)
-                        .onGloballyPositioned { coords ->
-                            onCanvasTopYChanged(coords.positionInWindow().y)
-                        }
+                        .onGloballyPositioned { coords -> onCanvasTopYChanged(coords.positionInWindow().y) }
                         .onSizeChanged { canvasSize = it }
                         .background(if (manifest.darkMode) Color(0xFF000000) else Color(0xFFCFD8DC))
                         // UNIFIED FINGER GESTURE LAYER (PointerEventPass.Initial):
-                        // - Stylus passes untouched to InProgressStrokes / Eraser / Laser
+                        // - Stylus passes untouched to Ink / Eraser / Laser / Lasso
+                        // - Double-tap cycles top-bar tools (Pen -> Highlight -> Eraser -> Laser -> Select -> Links)
                         // - 2-finger pinch zooms & pans in ALL tools when unlocked
-                        // - 1-finger drag scrolls pages at 100%, or pans freely 2D (X+Y) when zoomed > 100%
+                        // - 1-finger drag scrolls pages at 100%, or pans freely 2D when zoomed > 100%
                         .pointerInput(
                             isFrameLocked,
                             stylusOnlyMode,
@@ -878,6 +958,8 @@ fun M2NotebookScreen(
                                 var fingerTotalDrag = Offset.Zero
                                 var pageScrollConsumedInGesture = false
                                 var wasMultiTouch = false
+                                var lastTapMs = 0L
+                                var lastTapPos = Offset.Zero
 
                                 while (true) {
                                     val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -887,13 +969,15 @@ fun M2NotebookScreen(
                                     val hasStylus = changes.any {
                                         it.type == PointerType.Stylus || it.type == PointerType.Eraser
                                     }
-                                    // Always let stylus pass straight through to drawing/erasing/laser
                                     if (hasStylus) continue
+
+                                    // In LASSO mode, let single-finger touches reach selection handles & lasso drag
+                                    val isLassoSingleTouch = activeTool == ActiveTool.LASSO && changes.size == 1
+                                    if (isLassoSingleTouch) continue
 
                                     val shouldInterceptTouch = stylusOnlyMode ||
                                         activeTool == ActiveTool.HAND_LINK ||
                                         changes.size >= 2
-
                                     if (!shouldInterceptTouch) continue
 
                                     val pressedCount = changes.count { it.pressed }
@@ -922,10 +1006,8 @@ fun M2NotebookScreen(
                                             fingerTotalDrag += delta
                                             if (!isFrameLocked) {
                                                 if (targetScale > 1.05f) {
-                                                    // Zoomed in (e.g., 250%–400%): FREE 2D PAN in any direction (X & Y)
                                                     panOffset = clampPan(panOffset + delta, targetScale)
                                                 } else if (!pageScrollConsumedInGesture) {
-                                                    // At 100% Fit: 1-finger vertical scroll up/down between pages
                                                     if (fingerTotalDrag.y <= -110f && manifest.activePageIndex < manifest.pages.size - 1) {
                                                         pageScrollConsumedInGesture = true
                                                         jumpToPageIndex(manifest.activePageIndex + 1)
@@ -936,15 +1018,21 @@ fun M2NotebookScreen(
                                                 }
                                             }
                                         }
-                                        // Consume single-finger touch so InProgressStrokes never draws finger ink
                                         c.consume()
                                     } else {
-                                        // Finger lifted: check if it was a clean tap (PDF links / select shape or image)
                                         val start = fingerDownPos
-                                        if (start != null && !wasMultiTouch &&
-                                            hypot(fingerTotalDrag.x, fingerTotalDrag.y) < 18f
-                                        ) {
-                                            handleCanvasTap(start)
+                                        if (start != null && !wasMultiTouch && hypot(fingerTotalDrag.x, fingerTotalDrag.y) < 18f) {
+                                            val now = SystemClock.uptimeMillis()
+                                            val isDoubleTap = (now - lastTapMs) <= 320L &&
+                                                hypot(start.x - lastTapPos.x, start.y - lastTapPos.y) <= 56f
+                                            if (isDoubleTap) {
+                                                lastTapMs = 0L
+                                                cycleToNextTool()
+                                            } else {
+                                                lastTapMs = now
+                                                lastTapPos = start
+                                                handleCanvasSingleTap(start)
+                                            }
                                         }
                                         fingerDownPos = null
                                         fingerTotalDrag = Offset.Zero
@@ -976,12 +1064,12 @@ fun M2NotebookScreen(
                     ) {
                         // Layer 0: Page Background (PDF / Image Page / True Black or White Ruled Paper)
                         val bmp = renderedPage?.bitmap
-                        if (bmp != null) {
+                        if (bmp != null && !bmp.isRecycled) {
                             Image(
                                 bitmap = bmp.asImageBitmap(),
                                 contentDescription = "Page ${manifest.activePageIndex + 1}",
                                 contentScale = ContentScale.Fit,
-                                colorFilter = if (manifest.darkMode && manifest.invertPdfInDarkMode && activePage.kind == PageKind.PDF_PAGE) {
+                                colorFilter = if (manifest.darkMode && manifest.invertPdfInDarkMode) {
                                     SmartColorInverter.pdfDarkColorFilter
                                 } else {
                                     null
@@ -1009,13 +1097,14 @@ fun M2NotebookScreen(
                             }
                         }
 
-                        // Layer 0.5: Embedded Background Images (locked under ink, immune to ink Undo)
+                        // Layer 0.5: Embedded Background Images (under ink, immune to ink Undo)
                         activePageOverlays.images
                             .filter { it.isEmbeddedInBackground }
                             .forEach { img ->
-                                overlayBitmaps[img.assetName]?.let { ovBmp ->
-                                    val leftDp = with(density) { (img.centerX - img.width / 2f).toDp() }
-                                    val topDp = with(density) { (img.centerY - img.height / 2f).toDp() }
+                                val isSel = selectedImageId == img.id
+                                overlayBitmaps[img.assetName]?.takeIf { !it.isRecycled }?.let { ovBmp ->
+                                    val leftPx = (img.centerX - img.width / 2f).roundToInt()
+                                    val topPx = (img.centerY - img.height / 2f).roundToInt()
                                     val wDp = with(density) { img.width.toDp() }
                                     val hDp = with(density) { img.height.toDp() }
                                     Image(
@@ -1023,14 +1112,18 @@ fun M2NotebookScreen(
                                         contentDescription = "Embedded background image",
                                         contentScale = ContentScale.FillBounds,
                                         modifier = Modifier
-                                            .offset(x = leftDp, y = topDp)
+                                            .offset { IntOffset(leftPx, topPx) }
                                             .size(width = wDp, height = hDp)
+                                            .border(
+                                                width = if (isSel) 2.5.dp else 0.dp,
+                                                color = if (isSel) Color(0xFFFFEA00) else Color.Transparent,
+                                            )
                                             .graphicsLayer { rotationZ = img.rotationDegrees },
                                     )
                                 }
                             }
 
-                        // Layer 1: Dry finalized Jetpack Ink strokes + Snapped Vector Shapes + Fading Laser
+                        // Layer 1: Dry finalized Jetpack Ink strokes + Vector Shapes + Smooth Laser + Lasso Path
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val nativeCanvas = drawContext.canvas.nativeCanvas
                             strokesToDraw.forEach { stroke ->
@@ -1043,7 +1136,7 @@ fun M2NotebookScreen(
                                 }
                             }
 
-                            // Snapped Vector Shapes
+                            // Vector Shapes
                             activePageOverlays.shapes.forEach { shape ->
                                 val adaptedColor = Color(
                                     SmartColorInverter.adaptInkColorForTheme(shape.colorIntArgb, manifest.darkMode),
@@ -1051,11 +1144,8 @@ fun M2NotebookScreen(
                                 val strokeStyle = ComposeStroke(
                                     width = shape.strokeWidth,
                                     cap = StrokeCap.Round,
-                                    pathEffect = if (shape.isDashed) {
-                                        PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f)
-                                    } else {
-                                        null
-                                    },
+                                    join = StrokeJoin.Round,
+                                    pathEffect = if (shape.isDashed) PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f) else null,
                                 )
                                 withTransform({
                                     rotate(degrees = shape.rotationDegrees, pivot = Offset(shape.centerX, shape.centerY))
@@ -1063,32 +1153,26 @@ fun M2NotebookScreen(
                                     val left = shape.centerX - shape.width / 2f
                                     val top = shape.centerY - shape.height / 2f
                                     when (shape.kind) {
-                                        ShapeKind.LINE -> {
-                                            drawLine(
-                                                color = adaptedColor,
-                                                start = Offset(shape.centerX - shape.lineDx, shape.centerY - shape.lineDy),
-                                                end = Offset(shape.centerX + shape.lineDx, shape.centerY + shape.lineDy),
-                                                strokeWidth = shape.strokeWidth,
-                                                cap = StrokeCap.Round,
-                                                pathEffect = if (shape.isDashed) PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f) else null,
-                                            )
-                                        }
-                                        ShapeKind.RECTANGLE -> {
-                                            drawRect(
-                                                color = adaptedColor,
-                                                topLeft = Offset(left, top),
-                                                size = Size(shape.width, shape.height),
-                                                style = strokeStyle,
-                                            )
-                                        }
-                                        ShapeKind.ELLIPSE -> {
-                                            drawOval(
-                                                color = adaptedColor,
-                                                topLeft = Offset(left, top),
-                                                size = Size(shape.width, shape.height),
-                                                style = strokeStyle,
-                                            )
-                                        }
+                                        ShapeKind.LINE -> drawLine(
+                                            color = adaptedColor,
+                                            start = Offset(shape.centerX - shape.lineDx, shape.centerY - shape.lineDy),
+                                            end = Offset(shape.centerX + shape.lineDx, shape.centerY + shape.lineDy),
+                                            strokeWidth = shape.strokeWidth,
+                                            cap = StrokeCap.Round,
+                                            pathEffect = if (shape.isDashed) PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f) else null,
+                                        )
+                                        ShapeKind.RECTANGLE -> drawRect(
+                                            color = adaptedColor,
+                                            topLeft = Offset(left, top),
+                                            size = Size(shape.width, shape.height),
+                                            style = strokeStyle,
+                                        )
+                                        ShapeKind.ELLIPSE -> drawOval(
+                                            color = adaptedColor,
+                                            topLeft = Offset(left, top),
+                                            size = Size(shape.width, shape.height),
+                                            style = strokeStyle,
+                                        )
                                         ShapeKind.TRIANGLE -> {
                                             val path = Path().apply {
                                                 moveTo(shape.centerX, top)
@@ -1102,51 +1186,82 @@ fun M2NotebookScreen(
                                 }
                             }
 
-                            // Fading Laser Pen Trail
+                            // Smooth Quadratic-Bezier Fading Laser Pen Trail
                             if (laserPoints.size >= 2) {
-                                for (i in 1 until laserPoints.size) {
-                                    val p0 = laserPoints[i - 1]
-                                    val p1 = laserPoints[i]
-                                    if (p0.strokeId != p1.strokeId) continue
-                                    val age = (laserNowMs - p1.timestampMs).coerceAtLeast(0L)
-                                    val alpha = (1f - age / 1400f).coerceIn(0f, 1f)
-                                    if (alpha <= 0.01f) continue
-                                    val baseColor = Color(p1.colorArgb)
-                                    // Outer glow
-                                    drawLine(
-                                        color = baseColor.copy(alpha = alpha * 0.35f),
-                                        start = Offset(p0.x, p0.y),
-                                        end = Offset(p1.x, p1.y),
-                                        strokeWidth = p1.width * 2.4f,
-                                        cap = StrokeCap.Round,
-                                    )
-                                    // Bright core
-                                    drawLine(
-                                        color = Color.White.copy(alpha = alpha * 0.85f),
-                                        start = Offset(p0.x, p0.y),
-                                        end = Offset(p1.x, p1.y),
-                                        strokeWidth = p1.width * 0.7f,
-                                        cap = StrokeCap.Round,
-                                    )
+                                val grouped = laserPoints.groupBy { it.strokeId }
+                                grouped.values.forEach { pts ->
+                                    if (pts.size >= 2) {
+                                        for (i in 1 until pts.size) {
+                                            val pPrev = pts[i - 1]
+                                            val pCurr = pts[i]
+                                            val age = (laserNowMs - pCurr.timestampMs).coerceAtLeast(0L)
+                                            val alpha = when {
+                                                age <= pCurr.holdDurationMs -> 1f
+                                                else -> (1f - (age - pCurr.holdDurationMs) / 600f).coerceIn(0f, 1f)
+                                            }
+                                            if (alpha <= 0.01f) continue
+
+                                            val segPath = Path()
+                                            val mid0 = if (i >= 2) {
+                                                Offset((pts[i - 2].x + pPrev.x) / 2f, (pts[i - 2].y + pPrev.y) / 2f)
+                                            } else {
+                                                Offset(pPrev.x, pPrev.y)
+                                            }
+                                            val mid1 = Offset((pPrev.x + pCurr.x) / 2f, (pPrev.y + pCurr.y) / 2f)
+                                            segPath.moveTo(mid0.x, mid0.y)
+                                            segPath.quadraticTo(pPrev.x, pPrev.y, mid1.x, mid1.y)
+
+                                            val baseColor = Color(pCurr.colorArgb)
+                                            drawPath(
+                                                path = segPath,
+                                                color = baseColor.copy(alpha = alpha * 0.32f),
+                                                style = ComposeStroke(width = pCurr.width * 2.5f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                                            )
+                                            drawPath(
+                                                path = segPath,
+                                                color = baseColor.copy(alpha = alpha * 0.80f),
+                                                style = ComposeStroke(width = pCurr.width * 1.15f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                                            )
+                                            drawPath(
+                                                path = segPath,
+                                                color = Color.White.copy(alpha = alpha * 0.90f),
+                                                style = ComposeStroke(width = pCurr.width * 0.48f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                                            )
+                                        }
+                                    }
                                 }
                             }
 
-                            // Eraser cursor ring
-                            eraserCursor?.let { pos ->
-                                drawCircle(
-                                    color = Color(0x66EF5350),
-                                    radius = 28f,
-                                    center = pos,
+                            // Active Lasso freehand loop preview
+                            if (lassoPolygon.size >= 2) {
+                                val lassoPath = Path().apply {
+                                    moveTo(lassoPolygon.first().x, lassoPolygon.first().y)
+                                    for (i in 1 until lassoPolygon.size) {
+                                        lineTo(lassoPolygon[i].x, lassoPolygon[i].y)
+                                    }
+                                }
+                                drawPath(
+                                    path = lassoPath,
+                                    color = Color(0xFF00E5FF),
+                                    style = ComposeStroke(
+                                        width = 3.5f,
+                                        cap = StrokeCap.Round,
+                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f), 0f),
+                                    ),
                                 )
+                            }
+
+                            eraserCursor?.let { pos ->
+                                drawCircle(color = Color(0x66EF5350), radius = 28f, center = pos)
                             }
                         }
 
-                        // Layer 1.5: Floating (Non-Embedded) Image Overlays with Move / Resize / Crop / Embed
+                        // Layer 1.5: Floating Image Overlays
                         activePageOverlays.images
                             .filterNot { it.isEmbeddedInBackground }
                             .forEach { img ->
                                 val isSelected = selectedImageId == img.id
-                                overlayBitmaps[img.assetName]?.let { ovBmp ->
+                                overlayBitmaps[img.assetName]?.takeIf { !it.isRecycled }?.let { ovBmp ->
                                     val leftPx = (img.centerX - img.width / 2f).roundToInt()
                                     val topPx = (img.centerY - img.height / 2f).roundToInt()
                                     val wDp = with(density) { img.width.toDp() }
@@ -1160,10 +1275,252 @@ fun M2NotebookScreen(
                                                 width = if (isSelected) 2.5.dp else 0.dp,
                                                 color = if (isSelected) Color(0xFF39FF14) else Color.Transparent,
                                             )
-                                            .pointerInput(img.id) {
-                                                detectDragGestures(
-                                                    onDragStart = { selectedImageId = img.id; selectedShapeId = null },
-                                                    onDrag = { change, dragAmount ->
+                                            .zIndex(if (isSelected) 5f else 1f),
+                                    ) {
+                                        Image(
+                                            bitmap = ovBmp.asImageBitmap(),
+                                            contentDescription = "Page image",
+                                            contentScale = ContentScale.FillBounds,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                    }
+                                }
+                            }
+
+                        // Layer 2: Active Input Surface (Ink / Eraser / Laser / Lasso+Selection Handles)
+                        when (activeTool) {
+                            ActiveTool.PEN, ActiveTool.HIGHLIGHTER -> {
+                                // Key on activeTool so Pen <-> Highlighter NEVER shares stale wet-ink brush state!
+                                key(activeTool) {
+                                    InProgressStrokes(
+                                        defaultBrush = latestInkBrush,
+                                        nextBrush = { latestInkBrush },
+                                        onStrokesFinished = { newStrokes ->
+                                            if (newStrokes.isEmpty()) return@InProgressStrokes
+                                            val toolNow = latestActiveTool
+                                            val penNow = latestPenSettings
+                                            val pageNow = latestActivePage
+                                            val currentStrokes = latestStrokesByPage[pageNow.id].orEmpty()
+                                            val currentOverlays = latestOverlaysByPage[pageNow.id] ?: PageOverlayData()
+                                            val isPen = toolNow == ActiveTool.PEN
+
+                                            // 1. Strict handwriting-safe Scribble-to-Erase (erases BOTH strokes AND rigid shapes!)
+                                            if (isPen && penNow.scribbleToErase && newStrokes.size == 1) {
+                                                val scribbleRect = ScribbleDetector.detectScribbleRect(newStrokes.first())
+                                                if (scribbleRect != null) {
+                                                    val remainingStrokes = currentStrokes.filterNot {
+                                                        StrokeEraser.strokesIntersectRect(it, scribbleRect)
+                                                    }
+                                                    val remainingShapes = currentOverlays.shapes.filterNot {
+                                                        StrokeEraser.shapeIntersectsRect(it, scribbleRect)
+                                                    }
+                                                    if (remainingStrokes.size != currentStrokes.size ||
+                                                        remainingShapes.size != currentOverlays.shapes.size
+                                                    ) {
+                                                        pushUndoSnapshot()
+                                                        strokesByPage = strokesByPage + (pageNow.id to remainingStrokes)
+                                                        val nextOv = currentOverlays.copy(shapes = remainingShapes)
+                                                        overlaysByPage = overlaysByPage + (pageNow.id to nextOv)
+                                                        persistState(latestManifest, pageNow.id, strokes = remainingStrokes, overlays = nextOv)
+                                                        return@InProgressStrokes
+                                                    }
+                                                }
+                                            }
+
+                                            // 2. Upgraded Hold-to-Draw Shape Snapping
+                                            if (isPen && penNow.holdToDrawShape && newStrokes.size == 1) {
+                                                val snapped = ShapeRecognizer.tryRecognizeShape(
+                                                    stroke = newStrokes.first(),
+                                                    isDashed = penNow.lineStyle == LineStyle.DASHED,
+                                                )
+                                                if (snapped != null) {
+                                                    updateActiveOverlays({ it.copy(shapes = it.shapes + snapped) })
+                                                    return@InProgressStrokes
+                                                }
+                                            }
+
+                                            // 3. Commit stroke cleanly
+                                            val processed = if (isPen && penNow.stabilization > 0) {
+                                                newStrokes.map { StrokeStabilizer.smoothIfNeeded(it, penNow.stabilization) }
+                                            } else {
+                                                newStrokes
+                                            }
+                                            pushUndoSnapshot()
+                                            pendingStrokes = pendingStrokes + processed
+                                            val updated = currentStrokes + processed
+                                            strokesByPage = strokesByPage + (pageNow.id to updated)
+                                            persistState(latestManifest, pageNow.id, strokes = updated)
+                                        },
+                                    )
+                                }
+                            }
+
+                            ActiveTool.ERASER -> {
+                                var erasedInGesture by remember { mutableStateOf(false) }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .pointerInput(activePage.id) {
+                                            detectDragGestures(
+                                                onDragStart = { offset ->
+                                                    erasedInGesture = false
+                                                    eraserCursor = offset
+                                                },
+                                                onDragEnd = {
+                                                    eraserCursor = null
+                                                    if (erasedInGesture) {
+                                                        val pid = activePage.id
+                                                        persistState(
+                                                            manifest,
+                                                            pid,
+                                                            strokes = strokesByPage[pid].orEmpty(),
+                                                            overlays = overlaysByPage[pid] ?: PageOverlayData(),
+                                                        )
+                                                    }
+                                                },
+                                                onDragCancel = { eraserCursor = null },
+                                                onDrag = { change, _ ->
+                                                    val pos = change.position
+                                                    eraserCursor = pos
+                                                    val pid = activePage.id
+                                                    val curStrokes = strokesByPage[pid].orEmpty()
+                                                    val remStrokes = curStrokes.filterNot { StrokeEraser.hitsStroke(it, pos.x, pos.y) }
+                                                    val curOverlays = overlaysByPage[pid] ?: PageOverlayData()
+                                                    val remShapes = curOverlays.shapes.filterNot { StrokeEraser.hitsShape(it, pos.x, pos.y) }
+
+                                                    if (remStrokes.size != curStrokes.size || remShapes.size != curOverlays.shapes.size) {
+                                                        if (!erasedInGesture) {
+                                                            pushUndoSnapshot()
+                                                            erasedInGesture = true
+                                                        }
+                                                        strokesByPage = strokesByPage + (pid to remStrokes)
+                                                        overlaysByPage = overlaysByPage + (pid to curOverlays.copy(shapes = remShapes))
+                                                    }
+                                                    change.consume()
+                                                },
+                                            )
+                                        },
+                                )
+                            }
+
+                            ActiveTool.LASER -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .pointerInput(laserSettings) {
+                                            detectDragGestures(
+                                                onDragStart = { offset ->
+                                                    currentLaserStrokeId++
+                                                    val now = SystemClock.uptimeMillis()
+                                                    val holdMs = (laserSettings.fadeDelaySeconds * 1000f).toLong().coerceIn(0L, 10000L)
+                                                    laserPoints = laserPoints + LaserPoint(
+                                                        x = offset.x,
+                                                        y = offset.y,
+                                                        timestampMs = now,
+                                                        colorArgb = laserSettings.colorArgb,
+                                                        width = laserSettings.thickness,
+                                                        strokeId = currentLaserStrokeId,
+                                                        holdDurationMs = holdMs,
+                                                    )
+                                                },
+                                                onDrag = { change, _ ->
+                                                    change.consume()
+                                                    val pos = change.position
+                                                    val now = SystemClock.uptimeMillis()
+                                                    val holdMs = (laserSettings.fadeDelaySeconds * 1000f).toLong().coerceIn(0L, 10000L)
+                                                    laserPoints = (
+                                                        laserPoints + LaserPoint(
+                                                            x = pos.x,
+                                                            y = pos.y,
+                                                            timestampMs = now,
+                                                            colorArgb = laserSettings.colorArgb,
+                                                            width = laserSettings.thickness,
+                                                            strokeId = currentLaserStrokeId,
+                                                            holdDurationMs = holdMs,
+                                                        )
+                                                        ).takeLast(400)
+                                                },
+                                            )
+                                        },
+                                )
+                            }
+
+                            ActiveTool.LASSO -> {
+                                // Free-Selection / Lasso Layer: draw loop OR tap/drag selected images, shapes & ink
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .pointerInput(activePage.id, activePageStrokes, activePageOverlays) {
+                                            detectDragGestures(
+                                                onDragStart = { start ->
+                                                    lassoPolygon = listOf(start)
+                                                },
+                                                onDragEnd = {
+                                                    val poly = lassoPolygon
+                                                    lassoPolygon = emptyList()
+                                                    if (poly.size < 4) {
+                                                        // Treat tiny drag as a tap-to-select on image or shape
+                                                        poly.firstOrNull()?.let { pt ->
+                                                            val hitImg = activePageOverlays.images.lastOrNull { img ->
+                                                                abs(pt.x - img.centerX) <= img.width / 2f &&
+                                                                    abs(pt.y - img.centerY) <= img.height / 2f
+                                                            }
+                                                            if (hitImg != null) {
+                                                                clearSelection()
+                                                                selectedImageId = hitImg.id
+                                                                return@detectDragGestures
+                                                            }
+                                                            val hitShape = activePageOverlays.shapes.lastOrNull { sh ->
+                                                                StrokeEraser.hitsShape(sh, pt.x, pt.y, 32f) ||
+                                                                    (abs(pt.x - sh.centerX) <= sh.width / 2f && abs(pt.y - sh.centerY) <= sh.height / 2f)
+                                                            }
+                                                            if (hitShape != null) {
+                                                                clearSelection()
+                                                                selectedShapeIds = setOf(hitShape.id)
+                                                                return@detectDragGestures
+                                                            }
+                                                            clearSelection()
+                                                        }
+                                                        return@detectDragGestures
+                                                    }
+
+                                                    // Point-in-polygon selection across strokes, shapes, and images
+                                                    val hitStrokeIdxs = activePageStrokes.mapIndexedNotNull { idx, st ->
+                                                        if (LassoEngine.isStrokeSelectedByPolygon(st, poly)) idx else null
+                                                    }.toSet()
+                                                    val hitShapes = activePageOverlays.shapes.filter { sh ->
+                                                        LassoEngine.isPointInPolygon(Offset(sh.centerX, sh.centerY), poly)
+                                                    }.map { it.id }.toSet()
+                                                    val hitImg = activePageOverlays.images.lastOrNull { img ->
+                                                        LassoEngine.isPointInPolygon(Offset(img.centerX, img.centerY), poly)
+                                                    }
+
+                                                    selectedStrokeIndices = hitStrokeIdxs
+                                                    selectedShapeIds = hitShapes
+                                                    selectedImageId = if (hitStrokeIdxs.isEmpty() && hitShapes.isEmpty()) hitImg?.id else null
+                                                },
+                                                onDragCancel = { lassoPolygon = emptyList() },
+                                                onDrag = { change, _ ->
+                                                    change.consume()
+                                                    lassoPolygon = lassoPolygon + change.position
+                                                },
+                                            )
+                                        },
+                                ) {
+                                    // Interactive Move / Resize Box for Selected Image
+                                    activePageOverlays.images.firstOrNull { it.id == selectedImageId }?.let { img ->
+                                        val leftPx = (img.centerX - img.width / 2f).roundToInt()
+                                        val topPx = (img.centerY - img.height / 2f).roundToInt()
+                                        val wDp = with(density) { img.width.toDp() }
+                                        val hDp = with(density) { img.height.toDp() }
+
+                                        Box(
+                                            modifier = Modifier
+                                                .offset { IntOffset(leftPx, topPx) }
+                                                .size(width = wDp, height = hDp)
+                                                .border(2.5.dp, Color(0xFF39FF14), RoundedCornerShape(4.dp))
+                                                .pointerInput(img.id) {
+                                                    detectDragGestures { change, dragAmount ->
                                                         change.consume()
                                                         updateActiveOverlays(
                                                             transform = { data ->
@@ -1180,23 +1537,14 @@ fun M2NotebookScreen(
                                                             },
                                                             recordUndo = false,
                                                         )
-                                                    },
-                                                )
-                                            },
-                                    ) {
-                                        Image(
-                                            bitmap = ovBmp.asImageBitmap(),
-                                            contentDescription = "Page image",
-                                            contentScale = ContentScale.FillBounds,
-                                            modifier = Modifier.fillMaxSize(),
-                                        )
-
-                                        if (isSelected) {
-                                            // Resize handle (bottom-right)
+                                                    }
+                                                },
+                                        ) {
+                                            // Resize corner handle
                                             Box(
                                                 modifier = Modifier
                                                     .align(Alignment.BottomEnd)
-                                                    .size(28.dp)
+                                                    .size(32.dp)
                                                     .clip(CircleShape)
                                                     .background(Color(0xFF39FF14))
                                                     .pointerInput(img.id) {
@@ -1221,242 +1569,140 @@ fun M2NotebookScreen(
                                                     },
                                                 contentAlignment = Alignment.Center,
                                             ) {
+                                                Icon(Icons.Default.OpenWith, contentDescription = "Resize", tint = Color.Black, modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                    }
+
+                                    // Interactive Move / Resize / Rotate Box for Lasso-Selected Strokes & Shapes
+                                    selectionBounds?.let { bounds ->
+                                        val leftPx = bounds.left.roundToInt()
+                                        val topPx = bounds.top.roundToInt()
+                                        val wDp = with(density) { bounds.width.coerceAtLeast(48f).toDp() }
+                                        val hDp = with(density) { bounds.height.coerceAtLeast(48f).toDp() }
+
+                                        Box(
+                                            modifier = Modifier
+                                                .offset { IntOffset(leftPx, topPx) }
+                                                .size(width = wDp, height = hDp)
+                                                .border(2.dp, Color(0xFF00E5FF), RoundedCornerShape(6.dp))
+                                                .pointerInput(selectedStrokeIndices, selectedShapeIds) {
+                                                    detectDragGestures(
+                                                        onDragStart = { pushUndoSnapshot() },
+                                                        onDragEnd = {
+                                                            val pid = activePage.id
+                                                            persistState(manifest, pid, strokesByPage[pid].orEmpty(), overlaysByPage[pid])
+                                                        },
+                                                        onDrag = { change, dragAmount ->
+                                                            change.consume()
+                                                            val pid = activePage.id
+                                                            if (selectedStrokeIndices.isNotEmpty()) {
+                                                                val cur = strokesByPage[pid].orEmpty()
+                                                                val moved = cur.mapIndexed { idx, st ->
+                                                                    if (idx in selectedStrokeIndices) {
+                                                                        LassoEngine.translateStroke(st, dragAmount.x, dragAmount.y)
+                                                                    } else st
+                                                                }
+                                                                strokesByPage = strokesByPage + (pid to moved)
+                                                            }
+                                                            if (selectedShapeIds.isNotEmpty()) {
+                                                                val curOv = overlaysByPage[pid] ?: PageOverlayData()
+                                                                val movedShapes = curOv.shapes.map { sh ->
+                                                                    if (sh.id in selectedShapeIds) {
+                                                                        sh.copy(centerX = sh.centerX + dragAmount.x, centerY = sh.centerY + dragAmount.y)
+                                                                    } else sh
+                                                                }
+                                                                overlaysByPage = overlaysByPage + (pid to curOv.copy(shapes = movedShapes))
+                                                            }
+                                                        },
+                                                    )
+                                                },
+                                        ) {
+                                            // Top Rotate handle (for single selected shape)
+                                            if (selectedShapeIds.size == 1 && selectedStrokeIndices.isEmpty()) {
+                                                val sid = selectedShapeIds.first()
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopCenter)
+                                                        .offset(y = (-34).dp)
+                                                        .size(28.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(0xFF00E5FF))
+                                                        .pointerInput(sid) {
+                                                            detectDragGestures { change, dragAmount ->
+                                                                change.consume()
+                                                                updateActiveOverlays(
+                                                                    transform = { data ->
+                                                                        data.copy(
+                                                                            shapes = data.shapes.map {
+                                                                                if (it.id == sid) {
+                                                                                    it.copy(rotationDegrees = (it.rotationDegrees + dragAmount.x * 0.6f) % 360f)
+                                                                                } else it
+                                                                            },
+                                                                        )
+                                                                    },
+                                                                    recordUndo = false,
+                                                                )
+                                                            }
+                                                        },
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Icon(Icons.Default.Refresh, contentDescription = "Rotate", tint = Color.Black, modifier = Modifier.size(16.dp))
+                                                }
+                                            }
+
+                                            // Bottom-right Resize Handle (scales selected shapes AND ink strokes!)
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .size(30.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(0xFF39FF14))
+                                                    .pointerInput(selectedStrokeIndices, selectedShapeIds) {
+                                                        detectDragGestures(
+                                                            onDragStart = { pushUndoSnapshot() },
+                                                            onDragEnd = {
+                                                                val pid = activePage.id
+                                                                persistState(manifest, pid, strokesByPage[pid].orEmpty(), overlaysByPage[pid])
+                                                            },
+                                                            onDrag = { change, dragAmount ->
+                                                                change.consume()
+                                                                val pid = activePage.id
+                                                                val sx = ((bounds.width + dragAmount.x) / bounds.width.coerceAtLeast(40f)).coerceIn(0.85f, 1.15f)
+                                                                val sy = ((bounds.height + dragAmount.y) / bounds.height.coerceAtLeast(40f)).coerceIn(0.85f, 1.15f)
+                                                                if (selectedStrokeIndices.isNotEmpty()) {
+                                                                    val cur = strokesByPage[pid].orEmpty()
+                                                                    val scaled = cur.mapIndexed { idx, st ->
+                                                                        if (idx in selectedStrokeIndices) {
+                                                                            LassoEngine.scaleStroke(st, bounds.left, bounds.top, sx, sy)
+                                                                        } else st
+                                                                    }
+                                                                    strokesByPage = strokesByPage + (pid to scaled)
+                                                                }
+                                                                if (selectedShapeIds.isNotEmpty()) {
+                                                                    val curOv = overlaysByPage[pid] ?: PageOverlayData()
+                                                                    val scaledShapes = curOv.shapes.map { sh ->
+                                                                        if (sh.id in selectedShapeIds) {
+                                                                            sh.copy(
+                                                                                width = (sh.width + dragAmount.x).coerceIn(36f, 1600f),
+                                                                                height = (sh.height + dragAmount.y).coerceIn(36f, 1600f),
+                                                                                lineDx = sh.lineDx + dragAmount.x * 0.5f,
+                                                                                lineDy = sh.lineDy + dragAmount.y * 0.5f,
+                                                                            )
+                                                                        } else sh
+                                                                    }
+                                                                    overlaysByPage = overlaysByPage + (pid to curOv.copy(shapes = scaledShapes))
+                                                                }
+                                                            },
+                                                        )
+                                                    },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
                                                 Icon(Icons.Default.OpenWith, contentDescription = "Resize", tint = Color.Black, modifier = Modifier.size(16.dp))
                                             }
                                         }
                                     }
                                 }
-                            }
-
-                        // Layer 1.6: Selected Shape Interactive Handles (Move, Corner Resize, Top Rotation Handle)
-                        activePageOverlays.shapes.firstOrNull { it.id == selectedShapeId }?.let { shape ->
-                            val leftPx = (shape.centerX - shape.width / 2f).roundToInt()
-                            val topPx = (shape.centerY - shape.height / 2f).roundToInt()
-                            val wDp = with(density) { shape.width.coerceAtLeast(48f).toDp() }
-                            val hDp = with(density) { shape.height.coerceAtLeast(48f).toDp() }
-
-                            Box(
-                                modifier = Modifier
-                                    .offset { IntOffset(leftPx, topPx) }
-                                    .size(width = wDp, height = hDp)
-                                    .border(1.5.dp, Color(0xFF00E5FF), RoundedCornerShape(4.dp))
-                                    .pointerInput(shape.id) {
-                                        detectDragGestures { change, dragAmount ->
-                                            change.consume()
-                                            updateActiveOverlays(
-                                                transform = { data ->
-                                                    data.copy(
-                                                        shapes = data.shapes.map {
-                                                            if (it.id == shape.id) {
-                                                                it.copy(
-                                                                    centerX = it.centerX + dragAmount.x,
-                                                                    centerY = it.centerY + dragAmount.y,
-                                                                )
-                                                            } else it
-                                                        },
-                                                    )
-                                                },
-                                                recordUndo = false,
-                                            )
-                                        }
-                                    },
-                            ) {
-                                // Top Rotation Handle
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopCenter)
-                                        .offset(y = (-34).dp)
-                                        .size(28.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFF00E5FF))
-                                        .pointerInput(shape.id) {
-                                            detectDragGestures { change, dragAmount ->
-                                                change.consume()
-                                                updateActiveOverlays(
-                                                    transform = { data ->
-                                                        data.copy(
-                                                            shapes = data.shapes.map {
-                                                                if (it.id == shape.id) {
-                                                                    it.copy(rotationDegrees = (it.rotationDegrees + dragAmount.x * 0.6f) % 360f)
-                                                                } else it
-                                                            },
-                                                        )
-                                                    },
-                                                    recordUndo = false,
-                                                )
-                                            }
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(Icons.Default.Refresh, contentDescription = "Rotate shape", tint = Color.Black, modifier = Modifier.size(16.dp))
-                                }
-
-                                // Bottom-right Resize Handle
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .size(26.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFF39FF14))
-                                        .pointerInput(shape.id) {
-                                            detectDragGestures { change, dragAmount ->
-                                                change.consume()
-                                                updateActiveOverlays(
-                                                    transform = { data ->
-                                                        data.copy(
-                                                            shapes = data.shapes.map {
-                                                                if (it.id == shape.id) {
-                                                                    it.copy(
-                                                                        width = (it.width + dragAmount.x).coerceIn(36f, 1600f),
-                                                                        height = (it.height + dragAmount.y).coerceIn(36f, 1600f),
-                                                                        lineDx = it.lineDx + dragAmount.x * 0.5f,
-                                                                        lineDy = it.lineDy + dragAmount.y * 0.5f,
-                                                                    )
-                                                                } else it
-                                                            },
-                                                        )
-                                                    },
-                                                    recordUndo = false,
-                                                )
-                                            }
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(Icons.Default.OpenWith, contentDescription = "Resize shape", tint = Color.Black, modifier = Modifier.size(14.dp))
-                                }
-                            }
-                        }
-
-                        // Layer 2: Active Wet Input Handler (Jetpack Ink 1.0.0 / Eraser / Fading Laser)
-                        when (activeTool) {
-                            ActiveTool.PEN, ActiveTool.HIGHLIGHTER -> {
-                                InProgressStrokes(
-                                    defaultBrush = currentInkBrush,
-                                    nextBrush = { currentInkBrush },
-                                    onStrokesFinished = { newStrokes ->
-                                        if (newStrokes.isEmpty()) return@InProgressStrokes
-                                        val isPen = activeTool == ActiveTool.PEN
-
-                                        // 1. Check Scribble-to-Erase (in Pen mode)
-                                        if (isPen && penSettings.scribbleToErase && newStrokes.size == 1) {
-                                            val scribbleRect = ScribbleDetector.detectScribbleRect(newStrokes.first())
-                                            if (scribbleRect != null) {
-                                                val current = strokesByPage[activePage.id].orEmpty()
-                                                val remaining = current.filterNot { StrokeEraser.strokesIntersectRect(it, scribbleRect) }
-                                                if (remaining.size != current.size) {
-                                                    pushUndoSnapshot()
-                                                    strokesByPage = strokesByPage + (activePage.id to remaining)
-                                                    persistState(manifest, activePage.id, strokes = remaining)
-                                                }
-                                                return@InProgressStrokes
-                                            }
-                                        }
-
-                                        // 2. Check Hold-to-Draw Shape Snapping (in Pen mode)
-                                        if (isPen && penSettings.holdToDrawShape && newStrokes.size == 1) {
-                                            val snapped = ShapeRecognizer.tryRecognizeShape(
-                                                stroke = newStrokes.first(),
-                                                isDashed = penSettings.lineStyle == LineStyle.DASHED,
-                                            )
-                                            if (snapped != null) {
-                                                updateActiveOverlays({ it.copy(shapes = it.shapes + snapped) })
-                                                selectedShapeId = snapped.id
-                                                return@InProgressStrokes
-                                            }
-                                        }
-
-                                        // 3. Normal stroke commit (with optional Stabilization if > 0)
-                                        val processed = if (isPen && penSettings.stabilization > 0) {
-                                            newStrokes.map { StrokeStabilizer.smoothIfNeeded(it, penSettings.stabilization) }
-                                        } else {
-                                            newStrokes
-                                        }
-                                        pushUndoSnapshot()
-                                        pendingStrokes = pendingStrokes + processed
-                                        val updated = activePageStrokes + processed
-                                        strokesByPage = strokesByPage + (activePage.id to updated)
-                                        persistState(manifest, activePage.id, strokes = updated)
-                                    },
-                                )
-                            }
-
-                            ActiveTool.ERASER -> {
-                                var erasedInGesture by remember { mutableStateOf(false) }
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .pointerInput(activePage.id) {
-                                            detectDragGestures(
-                                                onDragStart = { offset ->
-                                                    erasedInGesture = false
-                                                    eraserCursor = offset
-                                                },
-                                                onDragEnd = {
-                                                    eraserCursor = null
-                                                    if (erasedInGesture) {
-                                                        persistState(
-                                                            manifest,
-                                                            activePage.id,
-                                                            strokes = strokesByPage[activePage.id].orEmpty(),
-                                                        )
-                                                    }
-                                                },
-                                                onDragCancel = { eraserCursor = null },
-                                                onDrag = { change, _ ->
-                                                    val pos = change.position
-                                                    eraserCursor = pos
-                                                    val current = strokesByPage[activePage.id].orEmpty()
-                                                    val remaining = current.filterNot { StrokeEraser.hitsStroke(it, pos.x, pos.y) }
-                                                    if (remaining.size != current.size) {
-                                                        if (!erasedInGesture) {
-                                                            pushUndoSnapshot()
-                                                            erasedInGesture = true
-                                                        }
-                                                        strokesByPage = strokesByPage + (activePage.id to remaining)
-                                                    }
-                                                    change.consume()
-                                                },
-                                            )
-                                        },
-                                )
-                            }
-
-                            ActiveTool.LASER -> {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .pointerInput(laserSettings) {
-                                            detectDragGestures(
-                                                onDragStart = { offset ->
-                                                    currentLaserStrokeId++
-                                                    val now = SystemClock.uptimeMillis()
-                                                    laserPoints = laserPoints + LaserPoint(
-                                                        x = offset.x,
-                                                        y = offset.y,
-                                                        timestampMs = now,
-                                                        colorArgb = laserSettings.colorArgb,
-                                                        width = laserSettings.thickness,
-                                                        strokeId = currentLaserStrokeId,
-                                                    )
-                                                },
-                                                onDrag = { change, _ ->
-                                                    change.consume()
-                                                    val pos = change.position
-                                                    val now = SystemClock.uptimeMillis()
-                                                    laserPoints = (
-                                                        laserPoints + LaserPoint(
-                                                            x = pos.x,
-                                                            y = pos.y,
-                                                            timestampMs = now,
-                                                            colorArgb = laserSettings.colorArgb,
-                                                            width = laserSettings.thickness,
-                                                            strokeId = currentLaserStrokeId,
-                                                        )
-                                                        ).takeLast(240)
-                                                },
-                                            )
-                                        },
-                                )
                             }
 
                             ActiveTool.HAND_LINK -> {
@@ -1467,8 +1713,8 @@ fun M2NotebookScreen(
                 }
             }
 
-            // Floating Action Bar for Selected Image (Crop / Embed to Background / Delete)
-            val selectedImg = activePageOverlays.images.firstOrNull { it.id == selectedImageId && !it.isEmbeddedInBackground }
+            // Floating Action Bar for Selected Image (Crop / Embed or Un-Embed / Delete)
+            val selectedImg = activePageOverlays.images.firstOrNull { it.id == selectedImageId }
             if (selectedImg != null) {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
@@ -1488,22 +1734,31 @@ fun M2NotebookScreen(
                             Icon(Icons.Default.Crop, contentDescription = "Crop Image")
                         }
                         FilterChip(
-                            selected = false,
+                            selected = selectedImg.isEmbeddedInBackground,
                             onClick = {
+                                val nextEmbedded = !selectedImg.isEmbeddedInBackground
                                 updateActiveOverlays({ data ->
                                     data.copy(
                                         images = data.images.map {
-                                            if (it.id == selectedImg.id) it.copy(isEmbeddedInBackground = true) else it
+                                            if (it.id == selectedImg.id) it.copy(isEmbeddedInBackground = nextEmbedded) else it
                                         },
                                     )
                                 })
-                                selectedImageId = null
+                                if (nextEmbedded) selectedImageId = null
                                 scope.launch {
-                                    snackbarHostState.showSnackbar("Image embedded to background (locked from ink Undo)")
+                                    snackbarHostState.showSnackbar(
+                                        if (nextEmbedded) "Embedded to background (locked from ink Undo)" else "Moved back to foreground",
+                                    )
                                 }
                             },
-                            leadingIcon = { Icon(Icons.Default.Layers, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            label = { Text("Embed to Background") },
+                            leadingIcon = {
+                                Icon(
+                                    if (selectedImg.isEmbeddedInBackground) Icons.Default.LayersClear else Icons.Default.Layers,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = { Text(if (selectedImg.isEmbeddedInBackground) "Un-embed" else "Background") },
                         )
                         IconButton(
                             onClick = {
@@ -1519,9 +1774,8 @@ fun M2NotebookScreen(
                 }
             }
 
-            // Floating Delete Button for Selected Shape
-            val selectedShape = activePageOverlays.shapes.firstOrNull { it.id == selectedShapeId }
-            if (selectedShape != null) {
+            // Floating Action Bar for Selected Strokes / Shapes (Recolor / Delete)
+            if (selectedStrokeIndices.isNotEmpty() || selectedShapeIds.isNotEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     tonalElevation = 8.dp,
@@ -1533,24 +1787,40 @@ fun M2NotebookScreen(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                     ) {
-                        Text("Shape (${selectedShape.kind.name.lowercase()})", style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            text = "${selectedStrokeIndices.size + selectedShapeIds.size} selected",
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = { showRecolorDialog = true },
+                            leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("Recolor") },
+                        )
                         IconButton(
                             onClick = {
-                                updateActiveOverlays({ data ->
-                                    data.copy(shapes = data.shapes.filterNot { it.id == selectedShape.id })
-                                })
-                                selectedShapeId = null
+                                pushUndoSnapshot()
+                                val pid = activePage.id
+                                val remStrokes = strokesByPage[pid].orEmpty().filterIndexed { idx, _ -> idx !in selectedStrokeIndices }
+                                val curOv = overlaysByPage[pid] ?: PageOverlayData()
+                                val remShapes = curOv.shapes.filterNot { it.id in selectedShapeIds }
+                                strokesByPage = strokesByPage + (pid to remStrokes)
+                                val nextOv = curOv.copy(shapes = remShapes)
+                                overlaysByPage = overlaysByPage + (pid to nextOv)
+                                persistState(manifest, pid, strokes = remStrokes, overlays = nextOv)
+                                clearSelection()
                             },
                         ) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete Shape", tint = MaterialTheme.colorScheme.error)
+                            Icon(Icons.Default.Delete, contentDescription = "Delete Selection", tint = MaterialTheme.colorScheme.error)
                         }
                     }
                 }
             }
 
-            // Bottom-left Notewise-style Zoom / Lock / Page Jump Pill
+            // Bottom-left Zoom / Lock / Page Jump Pill
             BottomStatusPill(
                 zoomPercent = (animatedScale * 100f).roundToInt(),
                 isFrameLocked = isFrameLocked,
@@ -1573,7 +1843,7 @@ fun M2NotebookScreen(
                     .zIndex(15f),
             )
 
-            // Tool Settings Popover (Notewise Pen / Highlighter / Laser + Grid & Spectrum Color Picker)
+            // Tool Settings Popover (Pen / Highlighter / Laser 0–10s delay + Grid & Spectrum Picker)
             ToolSettingsPopoverOverlay(
                 visible = showToolPopover,
                 activeTool = activeTool,
@@ -1586,24 +1856,41 @@ fun M2NotebookScreen(
                 onDismiss = { showToolPopover = false },
             )
 
-            // Zoom-to-Fit & Lock Popover
+            if (showRecolorDialog) {
+                RecolorSelectionDialog(
+                    initialColorArgb = penSettings.colorArgb,
+                    onColorChosen = { newArgb ->
+                        pushUndoSnapshot()
+                        val pid = activePage.id
+                        if (selectedStrokeIndices.isNotEmpty()) {
+                            val updated = strokesByPage[pid].orEmpty().mapIndexed { idx, st ->
+                                if (idx in selectedStrokeIndices) LassoEngine.recolorStroke(st, newArgb) else st
+                            }
+                            strokesByPage = strokesByPage + (pid to updated)
+                        }
+                        if (selectedShapeIds.isNotEmpty()) {
+                            val curOv = overlaysByPage[pid] ?: PageOverlayData()
+                            val updatedShapes = curOv.shapes.map { sh ->
+                                if (sh.id in selectedShapeIds) sh.copy(colorIntArgb = newArgb) else sh
+                            }
+                            overlaysByPage = overlaysByPage + (pid to curOv.copy(shapes = updatedShapes))
+                        }
+                        persistState(manifest, pid, strokesByPage[pid].orEmpty(), overlaysByPage[pid])
+                    },
+                    onDismiss = { showRecolorDialog = false },
+                )
+            }
+
             ZoomPopoverOverlay(
                 visible = showZoomPopover,
                 zoomPercent = (animatedScale * 100f).roundToInt(),
                 isFrameLocked = isFrameLocked,
-                onZoomToFit = {
-                    targetScale = 1f
-                    panOffset = Offset.Zero
-                },
-                onSetZoom = { z ->
-                    targetScale = z
-                    panOffset = if (z <= 1.01f) Offset.Zero else clampPan(panOffset, z)
-                },
+                onZoomToFit = { targetScale = 1f; panOffset = Offset.Zero },
+                onSetZoom = { z -> targetScale = z; panOffset = if (z <= 1.01f) Offset.Zero else clampPan(panOffset, z) },
                 onToggleFrameLock = { isFrameLocked = it },
                 onDismiss = { showZoomPopover = false },
             )
 
-            // Go-to-Page Modal
             GoToPageModal(
                 visible = showGoToPage,
                 currentPageNumber = manifest.activePageIndex + 1,
@@ -1612,9 +1899,8 @@ fun M2NotebookScreen(
                 onDismiss = { showGoToPage = false },
             )
 
-            // Interactive Image Crop Dialog
             croppingImage?.let { imgToCrop ->
-                val bmp = overlayBitmaps[imgToCrop.assetName]
+                val bmp = overlayBitmaps[imgToCrop.assetName]?.takeIf { !it.isRecycled }
                 if (bmp != null) {
                     ImageCropDialog(
                         bitmap = bmp,
@@ -1636,9 +1922,7 @@ fun M2NotebookScreen(
                                         )
                                     })
                                     snackbarHostState.showSnackbar("Image cropped")
-                                }.onFailure {
-                                    snackbarHostState.showSnackbar("Crop failed: ${it.localizedMessage}")
-                                }
+                                }.onFailure { snackbarHostState.showSnackbar("Crop failed: ${it.localizedMessage}") }
                             }
                         },
                         onDismiss = { croppingImage = null },
@@ -1648,7 +1932,6 @@ fun M2NotebookScreen(
                 }
             }
 
-            // Notewise-Style Page Manager Grid with Finger & Stylus Drag-and-Drop Reordering
             PageManagerOverlay(
                 visible = showPageManager,
                 pages = manifest.pages,

@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.Uri
 import android.util.Base64
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.ink.brush.Brush
 import androidx.ink.brush.StockBrushes
 import androidx.ink.brush.compose.createWithComposeColor
@@ -150,9 +149,6 @@ class NotebookStore(private val context: Context) {
 
     fun assetFile(assetName: String): File = File(assetsDir, assetName)
 
-    /**
-     * Local offline .zip backup via Storage Access Framework (SAF).
-     */
     suspend fun exportBackupZip(destUri: Uri): Int = withContext(Dispatchers.IO) {
         var fileCount = 0
         context.contentResolver.openOutputStream(destUri)?.use { rawOut ->
@@ -171,9 +167,6 @@ class NotebookStore(private val context: Context) {
         fileCount
     }
 
-    /**
-     * Restores a local .zip backup created by Noteflow M2.
-     */
     suspend fun restoreBackupZip(srcUri: Uri): NotebookManifest = withContext(Dispatchers.IO) {
         val stagingDir = File(context.cacheDir, "restore_staging_${System.currentTimeMillis()}").apply { mkdirs() }
         try {
@@ -199,7 +192,6 @@ class NotebookStore(private val context: Context) {
             val restoredManifestFile = File(stagingDir, "notebook.json")
             if (!restoredManifestFile.exists()) error("Invalid backup: missing notebook.json")
 
-            // Swap cleanly into rootDir
             rootDir.listFiles()?.forEach { it.deleteRecursively() }
             stagingDir.copyRecursively(rootDir, overwrite = true)
             assetsDir.mkdirs()

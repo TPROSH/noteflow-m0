@@ -2,12 +2,14 @@ package com.noteflow.m2
 
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.MotionEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
@@ -18,6 +20,7 @@ class MainActivity : ComponentActivity() {
     private var isOverlayOpen by mutableStateOf(false)
     private var isFrameLocked by mutableStateOf(false)
     private var activeTool by mutableStateOf(ActiveTool.PEN)
+    private var cycleToolSignal by mutableIntStateOf(0)
 
     private var isStylusDownOrHovering = false
     private var lastStylusActivityMs = 0L
@@ -28,6 +31,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             M2NotebookScreen(
                 stylusOnlyMode = stylusOnlyMode,
+                cycleToolSignal = cycleToolSignal,
                 onStylusOnlyToggle = { stylusOnlyMode = it },
                 onCanvasTopYChanged = { canvasTopY = it },
                 onOverlayOpenChanged = { isOverlayOpen = it },
@@ -35,6 +39,23 @@ class MainActivity : ComponentActivity() {
                 onActiveToolChanged = { activeTool = it },
             )
         }
+    }
+
+    /**
+     * Also lets the Moto Pen Pro barrel button (KEYCODE_STYLUS_BUTTON_PRIMARY / TAIL)
+     * cycle through the top-bar tools cleanly.
+     */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_STYLUS_BUTTON_PRIMARY ||
+            keyCode == KeyEvent.KEYCODE_STYLUS_BUTTON_SECONDARY ||
+            keyCode == KeyEvent.KEYCODE_STYLUS_BUTTON_TAIL
+        ) {
+            if (!isOverlayOpen) {
+                cycleToolSignal++
+                return true
+            }
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
@@ -57,15 +78,6 @@ class MainActivity : ComponentActivity() {
         return super.dispatchGenericMotionEvent(ev)
     }
 
-    /**
-     * Smart Palm Rejection for Moto Pen Pro:
-     * - Stylus always passes straight through at 144Hz.
-     * - While stylus is down/hovering, within 250ms of pen lift, or on large palm contacts,
-     *   blocks stray palm touches on the canvas.
-     * - Once pen is lifted, clean 1-finger scroll / 2D zoomed pan and 2-finger pinch-zoom
-     *   pass through to the Compose finger-navigation layer (which consumes them so zero
-     *   finger ink is drawn).
-     */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         var hasStylus = false
         for (i in 0 until ev.pointerCount) {

@@ -2,11 +2,11 @@ package com.noteflow.m2
 
 import android.graphics.Color as AndroidColor
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -47,6 +47,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -58,7 +59,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush as ComposeBrush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -68,17 +68,15 @@ import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import kotlin.math.PI
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private val GRID_SWATCHES: List<Int> = listOf(
-    // Row 1: Monochrome & essentials
     0xFFFFFFFF.toInt(), 0xFFD1D5DB.toInt(), 0xFF9CA3AF.toInt(), 0xFF6B7280.toInt(), 0xFF374151.toInt(), 0xFF000000.toInt(),
-    // Row 2: Vivid Neon & High-contrast (great on dark #000000 canvas)
     0xFF39FF14.toInt(), 0xFF00E5FF.toInt(), 0xFFFFEA00.toInt(), 0xFFFF9100.toInt(), 0xFFFF1744.toInt(), 0xFFD500F9.toInt(),
-    // Row 3: Classic Ink & Study tones
     0xFF1E88E5.toInt(), 0xFF1A237E.toInt(), 0xFF00897B.toInt(), 0xFF43A047.toInt(), 0xFFF4511E.toInt(), 0xFFE91E63.toInt(),
-    // Row 4: Soft Pastels (great for Highlighter / annotations)
     0xFFB9F6CA.toInt(), 0xFF80D8FF.toInt(), 0xFFFFFF8D.toInt(), 0xFFFFD180.toInt(), 0xFFFF8A80.toInt(), 0xFFEA80FC.toInt(),
 )
 
@@ -88,7 +86,6 @@ fun SharedGridSpectrumColorPicker(
     onColorSelected: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    // 0 = Grid, 1 = Spectrum (exactly the two modes requested—no extra cluttered bars)
     var pickerTab by remember { mutableIntStateOf(0) }
 
     val initialHsv = remember(selectedColorArgb) {
@@ -127,7 +124,6 @@ fun SharedGridSpectrumColorPicker(
         Spacer(modifier = Modifier.height(10.dp))
 
         if (pickerTab == 0) {
-            // 4 x 6 clean Grid Color Palette
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 GRID_SWATCHES.chunked(6).forEach { rowColors ->
                     Row(
@@ -166,7 +162,6 @@ fun SharedGridSpectrumColorPicker(
                 }
             }
         } else {
-            // Compact 2D Saturation-Value Spectrum + Hue Strip
             val pureHueColor = Color(AndroidColor.HSVToColor(floatArrayOf(hue, 1f, 1f)))
 
             fun emitHsv(h: Float, s: Float, v: Float) {
@@ -198,32 +193,17 @@ fun SharedGridSpectrumColorPicker(
                     },
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    drawRect(
-                        brush = ComposeBrush.horizontalGradient(listOf(Color.White, pureHueColor)),
-                    )
-                    drawRect(
-                        brush = ComposeBrush.verticalGradient(listOf(Color.Transparent, Color.Black)),
-                    )
+                    drawRect(brush = ComposeBrush.horizontalGradient(listOf(Color.White, pureHueColor)))
+                    drawRect(brush = ComposeBrush.verticalGradient(listOf(Color.Transparent, Color.Black)))
                     val cx = sat * size.width
                     val cy = (1f - value) * size.height
-                    drawCircle(
-                        color = Color.White,
-                        radius = 10f,
-                        center = Offset(cx, cy),
-                        style = ComposeStroke(width = 3f),
-                    )
-                    drawCircle(
-                        color = Color.Black,
-                        radius = 12f,
-                        center = Offset(cx, cy),
-                        style = ComposeStroke(width = 1.5f),
-                    )
+                    drawCircle(color = Color.White, radius = 10f, center = Offset(cx, cy), style = ComposeStroke(width = 3f))
+                    drawCircle(color = Color.Black, radius = 12f, center = Offset(cx, cy), style = ComposeStroke(width = 1.5f))
                 }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Rainbow Hue Bar
             val rainbowColors = remember {
                 listOf(
                     Color(0xFFFF0000), Color(0xFFFFFF00), Color(0xFF00FF00),
@@ -261,6 +241,40 @@ fun SharedGridSpectrumColorPicker(
                         center = Offset(hx, size.height / 2f),
                         style = ComposeStroke(width = 3.5f),
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun RecolorSelectionDialog(
+    initialColorArgb: Int,
+    onColorChosen: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Card(
+            shape = RoundedCornerShape(22.dp),
+            modifier = Modifier.width(340.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("Recolor Selection", style = MaterialTheme.typography.titleMedium)
+                SharedGridSpectrumColorPicker(
+                    selectedColorArgb = initialColorArgb,
+                    onColorSelected = { argb ->
+                        onColorChosen(argb)
+                        onDismiss()
+                    },
+                )
+                Row(
+                    horizontalArrangement = Arrangement.End,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    TextButton(onClick = onDismiss) { Text("Close") }
                 }
             }
         }
@@ -311,7 +325,6 @@ fun ToolSettingsPopoverOverlay(
                 ) {
                     when (activeTool) {
                         ActiveTool.PEN -> {
-                            // Live stroke preview curve (Notewise-style)
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 color = Color(0xFF0D0D0D),
@@ -345,7 +358,6 @@ fun ToolSettingsPopoverOverlay(
                                 }
                             }
 
-                            // Brush selector: Fountain / Ball / Calligraphy
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.fillMaxWidth(),
@@ -360,7 +372,6 @@ fun ToolSettingsPopoverOverlay(
                                 }
                             }
 
-                            // Line type: Solid / Dashed
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -376,7 +387,6 @@ fun ToolSettingsPopoverOverlay(
                                 }
                             }
 
-                            // Thickness slider with - / +
                             ThicknessControlRow(
                                 label = "Thickness",
                                 value = penSettings.thickness,
@@ -384,7 +394,6 @@ fun ToolSettingsPopoverOverlay(
                                 onValueChange = { onPenSettingsChange(penSettings.copy(thickness = it)) },
                             )
 
-                            // Stabilization 0..100
                             Column {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -406,7 +415,6 @@ fun ToolSettingsPopoverOverlay(
 
                             HorizontalDivider()
 
-                            // Smart pen toggles (matching Notewise popover)
                             CompactSwitchRow(
                                 title = "Hold to draw shape",
                                 checked = penSettings.holdToDrawShape,
@@ -433,6 +441,24 @@ fun ToolSettingsPopoverOverlay(
 
                         ActiveTool.HIGHLIGHTER -> {
                             Text("Highlighter Settings", style = MaterialTheme.typography.titleMedium)
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color(0xFF0D0D0D),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(44.dp),
+                            ) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    drawLine(
+                                        color = Color(highlighterSettings.colorArgb).copy(alpha = 0.50f),
+                                        start = Offset(24f, size.height / 2f),
+                                        end = Offset(size.width - 24f, size.height / 2f),
+                                        strokeWidth = highlighterSettings.thickness.coerceIn(10f, 34f),
+                                        cap = StrokeCap.Round,
+                                    )
+                                }
+                            }
                             ThicknessControlRow(
                                 label = "Width",
                                 value = highlighterSettings.thickness,
@@ -447,18 +473,37 @@ fun ToolSettingsPopoverOverlay(
                         }
 
                         ActiveTool.LASER -> {
-                            Text("Fading Laser Pen", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = "Glowing pointer trail that fades automatically without saving to ink.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Text("Smooth Fading Laser", style = MaterialTheme.typography.titleMedium)
                             ThicknessControlRow(
                                 label = "Beam size",
                                 value = laserSettings.thickness,
                                 range = 4f..24f,
                                 onValueChange = { onLaserSettingsChange(laserSettings.copy(thickness = it)) },
                             )
+                            // Configurable 0s to 10s vanish delay
+                            Column {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Vanish delay", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                                    val secs = (laserSettings.fadeDelaySeconds * 2f).roundToInt() / 2f
+                                    Text(
+                                        text = if (secs == 0f) "0s (instant fade)" else "${secs}s",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Slider(
+                                    value = laserSettings.fadeDelaySeconds,
+                                    onValueChange = { raw ->
+                                        val snapped = (raw * 2f).roundToInt() / 2f
+                                        onLaserSettingsChange(laserSettings.copy(fadeDelaySeconds = snapped.coerceIn(0f, 10f)))
+                                    },
+                                    valueRange = 0f..10f,
+                                    steps = 19,
+                                )
+                            }
                             HorizontalDivider()
                             SharedGridSpectrumColorPicker(
                                 selectedColorArgb = laserSettings.colorArgb,

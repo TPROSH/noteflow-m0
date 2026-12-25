@@ -49,10 +49,11 @@ class PageBitmapCache(private val store: NotebookStore) {
     }
 
     suspend fun loadOverlayBitmap(assetName: String): Bitmap? = withContext(Dispatchers.IO) {
-        overlayCache.get(assetName)?.let { return@withContext it }
+        overlayCache.get(assetName)?.let { if (!it.isRecycled) return@withContext it }
         val file = store.assetFile(assetName)
         if (!file.exists()) return@withContext null
-        val bmp = BitmapFactory.decodeFile(file.absolutePath)
+        val opts = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+        val bmp = runCatching { BitmapFactory.decodeFile(file.absolutePath, opts) }.getOrNull()
         if (bmp != null) overlayCache.put(assetName, bmp)
         bmp
     }
@@ -68,10 +69,12 @@ class PageBitmapCache(private val store: NotebookStore) {
                 val asset = page.sourceAssetName ?: return@withContext LoadedPageRender(null, 0, 0, emptyList())
                 val key = "img:$asset:$maxLongEdgePx"
                 mainCache.get(key)?.let { cached ->
-                    return@withContext LoadedPageRender(cached, cached.width, cached.height, emptyList())
+                    if (!cached.isRecycled) {
+                        return@withContext LoadedPageRender(cached, cached.width, cached.height, emptyList())
+                    }
                 }
                 val file = store.assetFile(asset)
-                val bmp = if (file.exists()) BitmapFactory.decodeFile(file.absolutePath) else null
+                val bmp = if (file.exists()) runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull() else null
                 if (bmp != null) mainCache.put(key, bmp)
                 LoadedPageRender(bmp, bmp?.width ?: 0, bmp?.height ?: 0, emptyList())
             }
@@ -100,7 +103,9 @@ class PageBitmapCache(private val store: NotebookStore) {
                         }
 
                         mainCache.get(key)?.let { cached ->
-                            return@withContext LoadedPageRender(cached, wPts, hPts, links)
+                            if (!cached.isRecycled) {
+                                return@withContext LoadedPageRender(cached, wPts, hPts, links)
+                            }
                         }
 
                         val scale = min(
@@ -139,18 +144,18 @@ class PageBitmapCache(private val store: NotebookStore) {
                 PageKind.IMAGE_PAGE -> {
                     val asset = page.sourceAssetName ?: return@withContext null
                     val key = "thumb_img:$asset"
-                    thumbCache.get(key)?.let { return@withContext it }
+                    thumbCache.get(key)?.let { if (!it.isRecycled) return@withContext it }
                     val file = store.assetFile(asset)
                     if (!file.exists()) return@withContext null
                     val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                    val bmp = BitmapFactory.decodeFile(file.absolutePath, opts)
+                    val bmp = runCatching { BitmapFactory.decodeFile(file.absolutePath, opts) }.getOrNull()
                     if (bmp != null) thumbCache.put(key, bmp)
                     bmp
                 }
                 PageKind.PDF_PAGE -> {
                     val asset = page.sourceAssetName ?: return@withContext null
                     val key = "thumb_pdf:$asset:${page.sourcePageIndex}"
-                    thumbCache.get(key)?.let { return@withContext it }
+                    thumbCache.get(key)?.let { if (!it.isRecycled) return@withContext it }
                     rendererMutex.withLock {
                         val renderer = getOrOpenRendererLocked(asset) ?: return@withContext null
                         val safeIdx = page.sourcePageIndex.coerceIn(0, (renderer.pageCount - 1).coerceAtLeast(0))

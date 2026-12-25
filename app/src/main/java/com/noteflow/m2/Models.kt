@@ -38,12 +38,18 @@ enum class InsertPlacement(val label: String) {
     LAST_PAGE("Last page"),
 }
 
-enum class ActiveTool {
-    PEN,
-    HIGHLIGHTER,
-    ERASER,
-    LASER,
-    HAND_LINK,
+enum class ActiveTool(val label: String) {
+    PEN("Pen"),
+    HIGHLIGHTER("Highlighter"),
+    ERASER("Eraser"),
+    LASER("Laser"),
+    LASSO("Select"),
+    HAND_LINK("Links");
+
+    fun nextTool(): ActiveTool {
+        val all = entries
+        return all[(ordinal + 1) % all.size]
+    }
 }
 
 enum class PenBrushKind(val label: String) {
@@ -65,9 +71,9 @@ enum class PageFilter(val label: String) {
 data class PenSettings(
     val brushKind: PenBrushKind = PenBrushKind.CALLIGRAPHY,
     val lineStyle: LineStyle = LineStyle.SOLID,
-    val colorArgb: Int = 0xFF39FF14.toInt(), // Neon green default on dark canvas
+    val colorArgb: Int = 0xFF39FF14.toInt(),
     val thickness: Float = 6f,
-    val stabilization: Int = 0, // 0..100 (0 = raw Jetpack Ink 1.0 latency)
+    val stabilization: Int = 0,
     val holdToDrawShape: Boolean = true,
     val scribbleToErase: Boolean = true,
     val circleToLasso: Boolean = false,
@@ -81,6 +87,7 @@ data class HighlighterSettings(
 data class LaserSettings(
     val colorArgb: Int = 0xFFFF1744.toInt(),
     val thickness: Float = 10f,
+    val fadeDelaySeconds: Float = 2.0f, // Configurable 0s..10s vanish delay
 )
 
 @Serializable
@@ -120,7 +127,6 @@ data class CanvasShape(
     val colorIntArgb: Int,
     val strokeWidth: Float = 5f,
     val isDashed: Boolean = false,
-    // For LINE: start/end relative to center before rotation
     val lineDx: Float = 0f,
     val lineDy: Float = 0f,
 )
@@ -155,4 +161,5 @@ data class LaserPoint(
     val colorArgb: Int,
     val width: Float,
     val strokeId: Long,
+    val holdDurationMs: Long,
 )
