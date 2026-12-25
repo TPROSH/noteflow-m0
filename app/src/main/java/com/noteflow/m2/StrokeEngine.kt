@@ -691,14 +691,16 @@ object SmartColorInverter {
         val saturation = if (maxC == 0) 0f else (maxC - minC).toFloat() / maxC.toFloat()
         val luma = 0.299f * r + 0.587f * g + 0.114f * b
 
-        if (saturation > 0.28f) return argb
-        return if (darkMode && luma < 70f) {
-            (a shl 24) or ((255 - r) shl 16) or ((255 - g) shl 8) or (255 - b)
-        } else if (!darkMode && luma > 205f) {
-            (a shl 24) or ((255 - r) shl 16) or ((255 - g) shl 8) or (255 - b)
-        } else {
-            argb
+        // Any very dark ink/text (including charcoal #111827 or dark navy) must invert in Dark Mode
+        if (darkMode && luma < 85f) {
+            return (a shl 24) or ((255 - r) shl 16) or ((255 - g) shl 8) or (255 - b)
         }
+        // Any very light/white ink/text must invert in Light Mode
+        if (!darkMode && luma > 210f && saturation < 0.35f) {
+            return (a shl 24) or ((255 - r) shl 16) or ((255 - g) shl 8) or (255 - b)
+        }
+        if (saturation > 0.28f) return argb
+        return argb
     }
 
     fun adaptStrokeForTheme(stroke: Stroke, darkMode: Boolean): Stroke {
@@ -907,10 +909,10 @@ object HighlighterLayerRenderer {
 
         for ((rgb, group) in byRgb) {
             val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                alpha = if (darkMode) 112 else 102
-                if (!darkMode) {
-                    xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
-                }
+                alpha = if (darkMode) 132 else 102
+                xfermode = PorterDuffXfermode(
+                    if (darkMode) PorterDuff.Mode.SCREEN else PorterDuff.Mode.MULTIPLY,
+                )
             }
             val saveCount = canvas.saveLayer(null as android.graphics.RectF?, layerPaint)
             val solidColor = (0xFF shl 24) or rgb
