@@ -1,4 +1,4 @@
-name: Build Noteflow M4 Debug APK
+name: Build Noteflow M5 Debug APK
 
 on:
   push:
@@ -26,15 +26,16 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug --stacktrace
 
-      - name: Print Debug Keystore SHA-1 (for Google Cloud Drive OAuth)
+      - name: Print Permanent SHA-1 to Build Summary
         run: |
-          if [ -f ~/.android/debug.keystore ]; then
-            keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1:|SHA256:" || true
-          fi
+          SHA1=$(keytool -list -v -keystore app/noteflow-debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -m1 "SHA1:" | awk '{print $2}')
+          echo "Permanent SHA-1: $SHA1"
+          echo "### Noteflow Permanent Android OAuth SHA-1" >> $GITHUB_STEP_SUMMARY
+          echo "\`$SHA1\`" >> $GITHUB_STEP_SUMMARY
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: NoteflowM4-debug-apk
+          name: NoteflowM5-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30

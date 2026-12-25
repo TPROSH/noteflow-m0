@@ -682,6 +682,14 @@ object SmartColorInverter {
  * Strokes created with PenBrushKind.CALLIGRAPHY carry CALLIGRAPHY_EPSILON (0.137f) so all existing
  * Jetpack Ink features (Undo/Redo, Eraser, Scribble-to-Erase, Lasso, Persistence, PDF Export) work seamlessly.
  */
+
+data class LiveCalPoint(
+    val x: Float,
+    val y: Float,
+    val pressure: Float,
+    val elapsedMs: Long,
+)
+
 object CalligraphyNibRenderer {
     const val CALLIGRAPHY_EPSILON = 0.137f
     private const val NIB_ANGLE_RAD = 0.6632251f // 38 degrees
@@ -752,5 +760,82 @@ object CalligraphyNibRenderer {
             quad.close()
             canvas.drawPath(quad, fillPaint)
         }
+    }
+
+    fun drawLivePoints(canvas: Canvas, points: List<LiveCalPoint>, argbColor: Int, brushSize: Float) {
+        val n = points.size
+        if (n < 1) return
+
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = argbColor
+            style = Paint.Style.FILL
+        }
+
+        val cosA = kotlin.math.cos(NIB_ANGLE_RAD.toDouble()).toFloat()
+        val sinA = kotlin.math.sin(NIB_ANGLE_RAD.toDouble()).toFloat()
+        val baseHalfW = (brushSize * 0.72f).coerceAtLeast(2.2f)
+        val minHairline = (brushSize * 0.14f).coerceAtLeast(0.9f)
+        val quad = Path()
+
+        if (n == 1) {
+            val p0 = points[0]
+            val hw = baseHalfW * (0.65f + 0.55f * p0.pressure.coerceIn(0.1f, 1f))
+            val nx = cosA * hw
+            val ny = -sinA * hw
+            val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = argbColor
+                style = Paint.Style.STROKE
+                strokeWidth = minHairline * 2f
+                strokeCap = Paint.Cap.SQUARE
+            }
+            canvas.drawLine(p0.x - nx, p0.y - ny, p0.x + nx, p0.y + ny, strokePaint)
+            return
+        }
+
+        for (i in 0 until n - 1) {
+            val p0 = points[i]
+            val p1 = points[i + 1]
+            val pr0 = p0.pressure.coerceIn(0.1f, 1f)
+            val pr1 = p1.pressure.coerceIn(0.1f, 1f)
+            val hw0 = baseHalfW * (0.58f + 0.62f * pr0)
+            val hw1 = baseHalfW * (0.58f + 0.62f * pr1)
+
+            val nx0 = cosA * hw0
+            val ny0 = -sinA * hw0
+            val nx1 = cosA * hw1
+            val ny1 = -sinA * hw1
+
+            val dx = p1.x - p0.x
+            val dy = p1.y - p0.y
+            val segLen = hypot(dx, dy).coerceAtLeast(0.01f)
+            val perpX = (-dy / segLen) * minHairline
+            val perpY = (dx / segLen) * minHairline
+
+            quad.reset()
+            quad.moveTo(p0.x - nx0 - perpX, p0.y - ny0 - perpY)
+            quad.lineTo(p0.x + nx0 + perpX, p0.y + ny0 + perpY)
+            quad.lineTo(p1.x + nx1 + perpX, p1.y + ny1 + perpY)
+            quad.lineTo(p1.x - nx1 - perpX, p1.y - ny1 - perpY)
+            quad.close()
+            canvas.drawPath(quad, fillPaint)
+        }
+    }
+
+    fun buildInkStroke(points: List<LiveCalPoint>, brush: Brush): Stroke? {
+        if (points.size < 2) return null
+        val batch = MutableStrokeInputBatch()
+        var lastT = -1L
+        for (pt in points) {
+            val t = if (pt.elapsedMs <= lastT) lastT + 1L else pt.elapsedMs
+            lastT = t
+            batch.add(
+                androidx.ink.brush.InputToolType.STYLUS,
+                pt.x,
+                pt.y,
+                t,
+                pressure = pt.pressure.coerceIn(0.1f, 1f),
+            )
+        }
+        return Stroke(brush = brush, inputs = batch)
     }
 }

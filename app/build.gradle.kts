@@ -13,8 +13,17 @@ android {
         applicationId = "com.noteflow.m2"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "0.4.5-m4"
+        versionCode = 7
+        versionName = "1.0.0-m5"
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("noteflow-debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {

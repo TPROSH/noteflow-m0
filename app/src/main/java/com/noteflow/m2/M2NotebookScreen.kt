@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Functions
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -227,6 +228,11 @@ fun M2NotebookScreen(
     val ocrEngine = remember(context) { OfflineOcrEngine(context) }
     var showSearchOcrDialog by remember { mutableStateOf(false) }
     var searchOcrInitialTab by remember { mutableIntStateOf(0) }
+    var liveCalligraphyPoints by remember { mutableStateOf<List<LiveCalPoint>>(emptyList()) }
+
+    // M5 Offline Knowledge Graph state
+    var showKnowledgeGraph by remember { mutableStateOf(false) }
+    var graphRefreshNonce by remember { mutableIntStateOf(0) }
     var insertPlacement by remember { mutableStateOf(InsertPlacement.AFTER_CURRENT) }
 
     // Lasso / Free-Selection state (can hold multiple strokes, shapes, and images)
@@ -1023,6 +1029,11 @@ fun M2NotebookScreen(
                             Icon(Icons.Default.Search, contentDescription = "Search & OCR")
                         }
 
+                        // M5 Offline Knowledge Graph
+                        IconButton(onClick = { showKnowledgeGraph = true }) {
+                            Icon(Icons.Default.Hub, contentDescription = "Knowledge Graph")
+                        }
+
                         // Instant 1-tap Save & Sync Now to Google Drive (+ Laptop PDF)
                         IconButton(
                             onClick = { triggerDriveAction("sync_pdf", interactive = true) },
@@ -1123,6 +1134,14 @@ fun M2NotebookScreen(
                                 )
                                 HorizontalDivider()
                                 DropdownMenuItem(
+                                    text = { Text("Offline Knowledge Graph (M5)") },
+                                    leadingIcon = { Icon(Icons.Default.Hub, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showKnowledgeGraph = true
+                                    },
+                                )
+                                DropdownMenuItem(
                                     text = { Text("OCR & Math-to-LaTeX (M4)") },
                                     leadingIcon = { Icon(Icons.Default.Functions, contentDescription = null) },
                                     onClick = {
@@ -1166,7 +1185,7 @@ fun M2NotebookScreen(
                                 )
                                 HorizontalDivider()
                                 DropdownMenuItem(
-                                    text = { Text("M4 | API ${Build.VERSION.SDK_INT} | Links: ${renderedPage?.gotoLinks?.size ?: 0} | ${usedRamMb}MB") },
+                                    text = { Text("M5 | API ${Build.VERSION.SDK_INT} | Links: ${renderedPage?.gotoLinks?.size ?: 0} | ${usedRamMb}MB") },
                                     enabled = false,
                                     onClick = {},
                                 )
@@ -1385,6 +1404,19 @@ fun M2NotebookScreen(
                                 }
                             }
 
+                            // Live Real-Time Chiseled Calligraphy Wet Ink (zero plain-to-calligraphy pop-in!)
+                            if (liveCalligraphyPoints.isNotEmpty()) {
+                                val calColor = SmartColorInverter.adaptInkColorForTheme(penSettings.colorArgb, manifest.darkMode)
+                                nativeCanvas.withSave {
+                                    CalligraphyNibRenderer.drawLivePoints(
+                                        canvas = this,
+                                        points = liveCalligraphyPoints,
+                                        argbColor = calColor,
+                                        brushSize = (penSettings.thickness * 1.45f).coerceIn(1f, 60f),
+                                    )
+                                }
+                            }
+
                             // Vector Shapes
                             activePageOverlays.shapes.forEach { shape ->
                                 val adaptedColor = Color(
@@ -1539,7 +1571,102 @@ fun M2NotebookScreen(
                         // Layer 2: Active Input Surface (Ink / Eraser / Laser / Lasso+Selection Handles)
                         when (activeTool) {
                             ActiveTool.PEN, ActiveTool.HIGHLIGHTER -> {
-                                // Key on activeTool so Pen <-> Highlighter NEVER shares stale wet-ink brush state!
+                                val isLiveCalligraphy = activeTool == ActiveTool.PEN &&
+                                    penSettings.brushKind == PenBrushKind.CALLIGRAPHY &&
+                                    penSettings.lineStyle == LineStyle.SOLID
+
+                                if (isLiveCalligraphy) {
+                                    // Live 144Hz Real-Time Chiseled Calligraphy Surface (sees calligraphy while writing!)
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .pointerInput(activePage.id, stylusOnlyMode) {
+                                                awaitPointerEventScope {
+                                                    while (true) {
+                                                        val downEvent = awaitPointerEvent()
+                                                        val downChange = downEvent.changes.firstOrNull { it.pressed } ?: continue
+                                                        if (stylusOnlyMode && downChange.type != PointerType.Stylus && downChange.type != PointerType.Eraser) {
+                                                            continue
+                                                        }
+                                                        val pointerId = downChange.id
+                                                        val t0 = SystemClock.uptimeMillis()
+                                                        downChange.consume()
+                                                        liveCalligraphyPoints = listOf(
+                                                            LiveCalPoint(
+                                                                x = downChange.position.x,
+                                                                y = downChange.position.y,
+                                                                pressure = downChange.pressure.coerceIn(0.15f, 1f),
+                                                                elapsedMs = 0L,
+                                                            ),
+                                                        )
+
+                                                        while (true) {
+                                                            val moveEvent = awaitPointerEvent()
+                                                            val ch = moveEvent.changes.firstOrNull { it.id == pointerId } ?: break
+                                                            if (!ch.pressed) {
+                                                                ch.consume()
+                                                                break
+                                                            }
+                                                            ch.consume()
+                                                            val nowElapsed = (SystemClock.uptimeMillis() - t0).coerceAtLeast(1L)
+                                                            liveCalligraphyPoints = liveCalligraphyPoints + LiveCalPoint(
+                                                                x = ch.position.x,
+                                                                y = ch.position.y,
+                                                                pressure = ch.pressure.coerceIn(0.15f, 1f),
+                                                                elapsedMs = nowElapsed,
+                                                            )
+                                                        }
+
+                                                        val captured = liveCalligraphyPoints
+                                                        liveCalligraphyPoints = emptyList()
+                                                        val builtStroke = CalligraphyNibRenderer.buildInkStroke(captured, latestInkBrush)
+                                                        if (builtStroke != null) {
+                                                            val penNow = latestPenSettings
+                                                            val pageNow = latestActivePage
+                                                            val currentStrokes = latestStrokesByPage[pageNow.id].orEmpty()
+                                                            val currentOverlays = latestOverlaysByPage[pageNow.id] ?: PageOverlayData()
+
+                                                            // 1. Scribble-to-Erase
+                                                            if (penNow.scribbleToErase) {
+                                                                val scribbleRect = ScribbleDetector.detectScribbleRect(builtStroke)
+                                                                if (scribbleRect != null) {
+                                                                    val remStrokes = currentStrokes.filterNot { StrokeEraser.strokesIntersectRect(it, scribbleRect) }
+                                                                    val remShapes = currentOverlays.shapes.filterNot { StrokeEraser.shapeIntersectsRect(it, scribbleRect) }
+                                                                    if (remStrokes.size != currentStrokes.size || remShapes.size != currentOverlays.shapes.size) {
+                                                                        pushUndoSnapshot()
+                                                                        strokesByPage = strokesByPage + (pageNow.id to remStrokes)
+                                                                        val nextOv = currentOverlays.copy(shapes = remShapes)
+                                                                        overlaysByPage = overlaysByPage + (pageNow.id to nextOv)
+                                                                        persistState(latestManifest, pageNow.id, strokes = remStrokes, overlays = nextOv)
+                                                                        continue
+                                                                    }
+                                                                }
+                                                            }
+
+                                                            // 2. Hold-to-Draw Shape Snapping
+                                                            if (penNow.holdToDrawShape) {
+                                                                val snapped = ShapeRecognizer.tryRecognizeShape(builtStroke, isDashed = false)
+                                                                if (snapped != null) {
+                                                                    updateActiveOverlays({ it.copy(shapes = it.shapes + snapped) })
+                                                                    continue
+                                                                }
+                                                            }
+
+                                                            // 3. Commit chiseled calligraphy stroke cleanly
+                                                            val finalStroke = if (penNow.stabilization > 0) {
+                                                                StrokeStabilizer.smoothIfNeeded(builtStroke, penNow.stabilization)
+                                                            } else builtStroke
+                                                            pushUndoSnapshot()
+                                                            val updated = currentStrokes + finalStroke
+                                                            strokesByPage = strokesByPage + (pageNow.id to updated)
+                                                            persistState(latestManifest, pageNow.id, strokes = updated)
+                                                        }
+                                                    }
+                                                }
+                                            },
+                                    )
+                                } else {
+                                // Key on activeTool + brushKind so Pen <-> Highlighter & Ball <-> Fountain reset cleanly!
                                 key(activeTool, penSettings.brushKind) {
                                     InProgressStrokes(
                                         defaultBrush = latestInkBrush,
@@ -1606,6 +1733,7 @@ fun M2NotebookScreen(
                                             persistState(latestManifest, pageNow.id, strokes = updated)
                                         },
                                     )
+                                }
                                 }
                             }
 
@@ -2381,11 +2509,24 @@ fun M2NotebookScreen(
                         importOnnxModelLauncher.launch(arrayOf("*/*"))
                     },
                     onSavedIndex = {
-                        scope.launch { snackbarHostState.showSnackbar("Saved to offline FTS5 search index") }
+                        graphRefreshNonce++
+                        scope.launch { snackbarHostState.showSnackbar("Saved to offline FTS5 index & Knowledge Graph") }
                     },
                     onDismiss = { showSearchOcrDialog = false },
                 )
             }
+
+            KnowledgeGraphOverlay(
+                visible = showKnowledgeGraph,
+                manifest = manifest,
+                searchDb = searchDb,
+                refreshNonce = graphRefreshNonce,
+                onJumpToPageIndex = { idx ->
+                    jumpToPageIndex(idx)
+                    showKnowledgeGraph = false
+                },
+                onDismiss = { showKnowledgeGraph = false },
+            )
 
             ZoomPopoverOverlay(
                 visible = showZoomPopover,
