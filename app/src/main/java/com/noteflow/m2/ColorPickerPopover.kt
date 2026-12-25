@@ -1,0 +1,531 @@
+package com.noteflow.m2
+
+import android.graphics.Color as AndroidColor
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush as ComposeBrush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import kotlin.math.PI
+import kotlin.math.sin
+
+private val GRID_SWATCHES: List<Int> = listOf(
+    // Row 1: Monochrome & essentials
+    0xFFFFFFFF.toInt(), 0xFFD1D5DB.toInt(), 0xFF9CA3AF.toInt(), 0xFF6B7280.toInt(), 0xFF374151.toInt(), 0xFF000000.toInt(),
+    // Row 2: Vivid Neon & High-contrast (great on dark #000000 canvas)
+    0xFF39FF14.toInt(), 0xFF00E5FF.toInt(), 0xFFFFEA00.toInt(), 0xFFFF9100.toInt(), 0xFFFF1744.toInt(), 0xFFD500F9.toInt(),
+    // Row 3: Classic Ink & Study tones
+    0xFF1E88E5.toInt(), 0xFF1A237E.toInt(), 0xFF00897B.toInt(), 0xFF43A047.toInt(), 0xFFF4511E.toInt(), 0xFFE91E63.toInt(),
+    // Row 4: Soft Pastels (great for Highlighter / annotations)
+    0xFFB9F6CA.toInt(), 0xFF80D8FF.toInt(), 0xFFFFFF8D.toInt(), 0xFFFFD180.toInt(), 0xFFFF8A80.toInt(), 0xFFEA80FC.toInt(),
+)
+
+@Composable
+fun SharedGridSpectrumColorPicker(
+    selectedColorArgb: Int,
+    onColorSelected: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    // 0 = Grid, 1 = Spectrum (exactly the two modes requested—no extra cluttered bars)
+    var pickerTab by remember { mutableIntStateOf(0) }
+
+    val initialHsv = remember(selectedColorArgb) {
+        FloatArray(3).also { AndroidColor.colorToHSV(selectedColorArgb, it) }
+    }
+    var hue by remember(selectedColorArgb) { mutableFloatStateOf(initialHsv[0]) }
+    var sat by remember(selectedColorArgb) { mutableFloatStateOf(initialHsv[1]) }
+    var value by remember(selectedColorArgb) { mutableFloatStateOf(initialHsv[2]) }
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = "Color",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            FilterChip(
+                selected = pickerTab == 0,
+                onClick = { pickerTab = 0 },
+                leadingIcon = { Icon(Icons.Default.GridView, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                label = { Text("Grid") },
+            )
+            FilterChip(
+                selected = pickerTab == 1,
+                onClick = { pickerTab = 1 },
+                leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                label = { Text("Spectrum") },
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        if (pickerTab == 0) {
+            // 4 x 6 clean Grid Color Palette
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                GRID_SWATCHES.chunked(6).forEach { rowColors ->
+                    Row(
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        rowColors.forEach { argb ->
+                            val isSelected = argb == selectedColorArgb
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(argb))
+                                    .border(
+                                        width = if (isSelected) 3.dp else 1.dp,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else Color.Gray.copy(alpha = 0.45f),
+                                        shape = CircleShape,
+                                    )
+                                    .clickable { onColorSelected(argb) },
+                            ) {
+                                if (isSelected) {
+                                    val luma = 0.299f * AndroidColor.red(argb) +
+                                        0.587f * AndroidColor.green(argb) +
+                                        0.114f * AndroidColor.blue(argb)
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = "Selected",
+                                        tint = if (luma > 160f) Color.Black else Color.White,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Compact 2D Saturation-Value Spectrum + Hue Strip
+            val pureHueColor = Color(AndroidColor.HSVToColor(floatArrayOf(hue, 1f, 1f)))
+
+            fun emitHsv(h: Float, s: Float, v: Float) {
+                hue = h.coerceIn(0f, 360f)
+                sat = s.coerceIn(0f, 1f)
+                value = v.coerceIn(0f, 1f)
+                onColorSelected(AndroidColor.HSVToColor(floatArrayOf(hue, sat, value)))
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(130.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .pointerInput(hue) {
+                        detectTapGestures { offset ->
+                            val s = (offset.x / size.width.toFloat()).coerceIn(0f, 1f)
+                            val v = (1f - offset.y / size.height.toFloat()).coerceIn(0f, 1f)
+                            emitHsv(hue, s, v)
+                        }
+                    }
+                    .pointerInput(hue) {
+                        detectDragGestures { change, _ ->
+                            val s = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                            val v = (1f - change.position.y / size.height.toFloat()).coerceIn(0f, 1f)
+                            emitHsv(hue, s, v)
+                            change.consume()
+                        }
+                    },
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawRect(
+                        brush = ComposeBrush.horizontalGradient(listOf(Color.White, pureHueColor)),
+                    )
+                    drawRect(
+                        brush = ComposeBrush.verticalGradient(listOf(Color.Transparent, Color.Black)),
+                    )
+                    val cx = sat * size.width
+                    val cy = (1f - value) * size.height
+                    drawCircle(
+                        color = Color.White,
+                        radius = 10f,
+                        center = Offset(cx, cy),
+                        style = ComposeStroke(width = 3f),
+                    )
+                    drawCircle(
+                        color = Color.Black,
+                        radius = 12f,
+                        center = Offset(cx, cy),
+                        style = ComposeStroke(width = 1.5f),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Rainbow Hue Bar
+            val rainbowColors = remember {
+                listOf(
+                    Color(0xFFFF0000), Color(0xFFFFFF00), Color(0xFF00FF00),
+                    Color(0xFF00FFFF), Color(0xFF0000FF), Color(0xFFFF00FF), Color(0xFFFF0000),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(24.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .pointerInput(sat, value) {
+                        detectTapGestures { offset ->
+                            val h = (offset.x / size.width.toFloat()).coerceIn(0f, 1f) * 360f
+                            emitHsv(h, sat, value)
+                        }
+                    }
+                    .pointerInput(sat, value) {
+                        detectDragGestures { change, _ ->
+                            val h = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f) * 360f
+                            emitHsv(h, sat, value)
+                            change.consume()
+                        }
+                    },
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawRoundRect(
+                        brush = ComposeBrush.horizontalGradient(rainbowColors),
+                        cornerRadius = CornerRadius(24f, 24f),
+                    )
+                    val hx = (hue / 360f) * size.width
+                    drawCircle(
+                        color = Color.White,
+                        radius = size.height * 0.45f,
+                        center = Offset(hx, size.height / 2f),
+                        style = ComposeStroke(width = 3.5f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ToolSettingsPopoverOverlay(
+    visible: Boolean,
+    activeTool: ActiveTool,
+    penSettings: PenSettings,
+    highlighterSettings: HighlighterSettings,
+    laserSettings: LaserSettings,
+    onPenSettingsChange: (PenSettings) -> Unit,
+    onHighlighterSettingsChange: (HighlighterSettings) -> Unit,
+    onLaserSettingsChange: (LaserSettings) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.94f, animationSpec = tween(160)),
+        exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.95f, animationSpec = tween(120)),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.25f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 12.dp),
+                modifier = Modifier
+                    .padding(top = 68.dp, start = 16.dp, end = 16.dp, bottom = 24.dp)
+                    .width(340.dp)
+                    .clickable(enabled = false) {},
+            ) {
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    when (activeTool) {
+                        ActiveTool.PEN -> {
+                            // Live stroke preview curve (Notewise-style)
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color(0xFF0D0D0D),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(54.dp),
+                            ) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val path = Path()
+                                    val steps = 48
+                                    for (i in 0..steps) {
+                                        val t = i / steps.toFloat()
+                                        val x = 24f + t * (size.width - 48f)
+                                        val y = size.height / 2f + sin(t * 2f * PI.toFloat()) * (size.height * 0.26f)
+                                        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                                    }
+                                    drawPath(
+                                        path = path,
+                                        color = Color(penSettings.colorArgb),
+                                        style = ComposeStroke(
+                                            width = penSettings.thickness.coerceIn(2f, 26f),
+                                            cap = StrokeCap.Round,
+                                            pathEffect = if (penSettings.lineStyle == LineStyle.DASHED) {
+                                                PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f)
+                                            } else {
+                                                null
+                                            },
+                                        ),
+                                    )
+                                }
+                            }
+
+                            // Brush selector: Fountain / Ball / Calligraphy
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                PenBrushKind.entries.forEach { kind ->
+                                    FilterChip(
+                                        selected = penSettings.brushKind == kind,
+                                        onClick = { onPenSettingsChange(penSettings.copy(brushKind = kind)) },
+                                        label = { Text(kind.label) },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
+
+                            // Line type: Solid / Dashed
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Line type", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                                LineStyle.entries.forEach { style ->
+                                    FilterChip(
+                                        selected = penSettings.lineStyle == style,
+                                        onClick = { onPenSettingsChange(penSettings.copy(lineStyle = style)) },
+                                        label = { Text(style.label) },
+                                    )
+                                }
+                            }
+
+                            // Thickness slider with - / +
+                            ThicknessControlRow(
+                                label = "Thickness",
+                                value = penSettings.thickness,
+                                range = 1f..32f,
+                                onValueChange = { onPenSettingsChange(penSettings.copy(thickness = it)) },
+                            )
+
+                            // Stabilization 0..100
+                            Column {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Stabilization", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                                    Text(
+                                        text = if (penSettings.stabilization == 0) "0 (Raw 144Hz)" else "${penSettings.stabilization}%",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Slider(
+                                    value = penSettings.stabilization.toFloat(),
+                                    onValueChange = { onPenSettingsChange(penSettings.copy(stabilization = it.toInt())) },
+                                    valueRange = 0f..100f,
+                                )
+                            }
+
+                            HorizontalDivider()
+
+                            // Smart pen toggles (matching Notewise popover)
+                            CompactSwitchRow(
+                                title = "Hold to draw shape",
+                                checked = penSettings.holdToDrawShape,
+                                onCheckedChange = { onPenSettingsChange(penSettings.copy(holdToDrawShape = it)) },
+                            )
+                            CompactSwitchRow(
+                                title = "Scribble to erase",
+                                checked = penSettings.scribbleToErase,
+                                onCheckedChange = { onPenSettingsChange(penSettings.copy(scribbleToErase = it)) },
+                            )
+                            CompactSwitchRow(
+                                title = "Circle to lasso",
+                                checked = penSettings.circleToLasso,
+                                onCheckedChange = { onPenSettingsChange(penSettings.copy(circleToLasso = it)) },
+                            )
+
+                            HorizontalDivider()
+
+                            SharedGridSpectrumColorPicker(
+                                selectedColorArgb = penSettings.colorArgb,
+                                onColorSelected = { onPenSettingsChange(penSettings.copy(colorArgb = it)) },
+                            )
+                        }
+
+                        ActiveTool.HIGHLIGHTER -> {
+                            Text("Highlighter Settings", style = MaterialTheme.typography.titleMedium)
+                            ThicknessControlRow(
+                                label = "Width",
+                                value = highlighterSettings.thickness,
+                                range = 10f..56f,
+                                onValueChange = { onHighlighterSettingsChange(highlighterSettings.copy(thickness = it)) },
+                            )
+                            HorizontalDivider()
+                            SharedGridSpectrumColorPicker(
+                                selectedColorArgb = highlighterSettings.colorArgb,
+                                onColorSelected = { onHighlighterSettingsChange(highlighterSettings.copy(colorArgb = it)) },
+                            )
+                        }
+
+                        ActiveTool.LASER -> {
+                            Text("Fading Laser Pen", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "Glowing pointer trail that fades automatically without saving to ink.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            ThicknessControlRow(
+                                label = "Beam size",
+                                value = laserSettings.thickness,
+                                range = 4f..24f,
+                                onValueChange = { onLaserSettingsChange(laserSettings.copy(thickness = it)) },
+                            )
+                            HorizontalDivider()
+                            SharedGridSpectrumColorPicker(
+                                selectedColorArgb = laserSettings.colorArgb,
+                                onColorSelected = { onLaserSettingsChange(laserSettings.copy(colorArgb = it)) },
+                            )
+                        }
+
+                        else -> {
+                            Text("Select Pen, Highlighter, or Laser to customize.", style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThicknessControlRow(
+    label: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+) {
+    Column {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(label, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+            IconButton(
+                onClick = { onValueChange((value - 1f).coerceIn(range.start, range.endInclusive)) },
+                modifier = Modifier.size(30.dp),
+            ) {
+                Icon(Icons.Default.Remove, contentDescription = "Decrease", modifier = Modifier.size(16.dp))
+            }
+            Text(
+                text = "${value.toInt()} px",
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+            IconButton(
+                onClick = { onValueChange((value + 1f).coerceIn(range.start, range.endInclusive)) },
+                modifier = Modifier.size(30.dp),
+            ) {
+                Icon(Icons.Default.Add, contentDescription = "Increase", modifier = Modifier.size(16.dp))
+            }
+        }
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = range,
+        )
+    }
+}
+
+@Composable
+private fun CompactSwitchRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(title, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}

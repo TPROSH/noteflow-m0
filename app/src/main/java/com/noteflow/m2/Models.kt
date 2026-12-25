@@ -1,0 +1,158 @@
+package com.noteflow.m2
+
+import android.graphics.RectF
+import kotlinx.serialization.Serializable
+import java.util.UUID
+
+@Serializable
+enum class PageKind {
+    BLANK_RULED,
+    PDF_PAGE,
+    IMAGE_PAGE,
+}
+
+@Serializable
+data class NotebookPage(
+    val id: String = UUID.randomUUID().toString(),
+    val kind: PageKind = PageKind.BLANK_RULED,
+    val sourceAssetName: String? = null,
+    val sourcePageIndex: Int = 0,
+    val rotationDegrees: Int = 0,
+    val bookmarked: Boolean = false,
+    val label: String = "Ruled Page",
+)
+
+@Serializable
+data class NotebookManifest(
+    val title: String = "My Notebook",
+    val activePageIndex: Int = 0,
+    val darkMode: Boolean = true,
+    val invertPdfInDarkMode: Boolean = true,
+    val pages: List<NotebookPage> = listOf(NotebookPage()),
+)
+
+enum class InsertPlacement(val label: String) {
+    AFTER_CURRENT("After current page"),
+    BEFORE_CURRENT("Before current page"),
+    FIRST_PAGE("First page"),
+    LAST_PAGE("Last page"),
+}
+
+enum class ActiveTool {
+    PEN,
+    HIGHLIGHTER,
+    ERASER,
+    LASER,
+    HAND_LINK,
+}
+
+enum class PenBrushKind(val label: String) {
+    FOUNTAIN("Fountain"),
+    BALL("Ball"),
+    CALLIGRAPHY("Calligraphy"),
+}
+
+enum class LineStyle(val label: String) {
+    SOLID("Solid"),
+    DASHED("Dashed"),
+}
+
+enum class PageFilter(val label: String) {
+    ALL("All pages"),
+    BOOKMARKED("Bookmarked"),
+}
+
+data class PenSettings(
+    val brushKind: PenBrushKind = PenBrushKind.CALLIGRAPHY,
+    val lineStyle: LineStyle = LineStyle.SOLID,
+    val colorArgb: Int = 0xFF39FF14.toInt(), // Neon green default on dark canvas
+    val thickness: Float = 6f,
+    val stabilization: Int = 0, // 0..100 (0 = raw Jetpack Ink 1.0 latency)
+    val holdToDrawShape: Boolean = true,
+    val scribbleToErase: Boolean = true,
+    val circleToLasso: Boolean = false,
+)
+
+data class HighlighterSettings(
+    val colorArgb: Int = 0xFFFFEB3B.toInt(),
+    val thickness: Float = 24f,
+)
+
+data class LaserSettings(
+    val colorArgb: Int = 0xFFFF1744.toInt(),
+    val thickness: Float = 10f,
+)
+
+@Serializable
+enum class SerializedStockBrush {
+    PRESSURE_PEN,
+    MARKER,
+    HIGHLIGHTER,
+    DASHED_LINE,
+}
+
+@Serializable
+data class SerializedStrokeRecord(
+    val inputsBase64: String,
+    val colorLong: Long,
+    val size: Float,
+    val epsilon: Float,
+    val stockBrush: SerializedStockBrush = SerializedStockBrush.PRESSURE_PEN,
+)
+
+@Serializable
+enum class ShapeKind {
+    LINE,
+    RECTANGLE,
+    TRIANGLE,
+    ELLIPSE,
+}
+
+@Serializable
+data class CanvasShape(
+    val id: String = UUID.randomUUID().toString(),
+    val kind: ShapeKind,
+    val centerX: Float,
+    val centerY: Float,
+    val width: Float,
+    val height: Float,
+    val rotationDegrees: Float = 0f,
+    val colorIntArgb: Int,
+    val strokeWidth: Float = 5f,
+    val isDashed: Boolean = false,
+    // For LINE: start/end relative to center before rotation
+    val lineDx: Float = 0f,
+    val lineDy: Float = 0f,
+)
+
+@Serializable
+data class PageImageOverlay(
+    val id: String = UUID.randomUUID().toString(),
+    val assetName: String,
+    val centerX: Float,
+    val centerY: Float,
+    val width: Float,
+    val height: Float,
+    val rotationDegrees: Float = 0f,
+    val isEmbeddedInBackground: Boolean = false,
+)
+
+@Serializable
+data class PageOverlayData(
+    val shapes: List<CanvasShape> = emptyList(),
+    val images: List<PageImageOverlay> = emptyList(),
+)
+
+data class PdfGotoLink(
+    val boundsInPdfPoints: List<RectF>,
+    val targetPdfPageIndex: Int,
+)
+
+data class LaserPoint(
+    val x: Float,
+    val y: Float,
+    val timestampMs: Long,
+    val colorArgb: Int,
+    val width: Float,
+    val strokeId: Long,
+)

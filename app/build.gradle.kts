@@ -6,15 +6,15 @@ plugins {
 }
 
 android {
-    namespace = "com.noteflow.m1"
+    namespace = "com.noteflow.m2"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.noteflow.m1"
+        applicationId = "com.noteflow.m2"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0-m1"
+        versionCode = 3
+        versionName = "0.3.0-m2"
     }
 
     buildTypes {

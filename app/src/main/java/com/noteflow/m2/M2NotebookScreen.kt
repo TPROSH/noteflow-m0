@@ -1,0 +1,1731 @@
+package com.noteflow.m2
+
+import android.graphics.Bitmap
+import android.graphics.Matrix as AndroidMatrix
+import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachPointerEventScope
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Redo
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.Backup
+import androidx.compose.material.icons.filled.Brush
+import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.Crop
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Flare
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.OpenWith
+import androidx.compose.material.icons.filled.PanTool
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import androidx.core.graphics.withSave
+import androidx.ink.authoring.compose.InProgressStrokes
+import androidx.ink.brush.Brush
+import androidx.ink.brush.StockBrushes
+import androidx.ink.brush.compose.createWithComposeColor
+import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
+import androidx.ink.strokes.Stroke
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+private data class ForegroundHistorySnapshot(
+    val manifest: NotebookManifest,
+    val strokesByPage: Map<String, List<Stroke>>,
+    val foregroundOverlaysByPage: Map<String, PageOverlayData>,
+)
+
+@Composable
+fun M2NotebookScreen(
+    stylusOnlyMode: Boolean,
+    onStylusOnlyToggle: (Boolean) -> Unit,
+    onCanvasTopYChanged: (Float) -> Unit,
+    onOverlayOpenChanged: (Boolean) -> Unit,
+    onFrameLockedChanged: (Boolean) -> Unit,
+    onActiveToolChanged: (ActiveTool) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val density = LocalDensity.current
+
+    val store = remember { NotebookStore(context) }
+    val importer = remember { ImportConverter(context, store) }
+    val bitmapCache = remember { PageBitmapCache(store) }
+
+    DisposableEffect(Unit) {
+        onDispose { bitmapCache.closeAll() }
+    }
+
+    // Persisted notebook state
+    var manifest by remember { mutableStateOf(NotebookManifest()) }
+    var strokesByPage by remember { mutableStateOf<Map<String, List<Stroke>>>(emptyMap()) }
+    var overlaysByPage by remember { mutableStateOf<Map<String, PageOverlayData>>(emptyMap()) }
+    var overlayBitmaps by remember { mutableStateOf<Map<String, Bitmap>>(emptyMap()) }
+    var pendingStrokes by remember { mutableStateOf<List<Stroke>>(emptyList()) }
+    var isInitialized by remember { mutableStateOf(false) }
+
+    // Layer-aware Undo / Redo (preserves embedded background images)
+    var undoStack by remember { mutableStateOf<List<ForegroundHistorySnapshot>>(emptyList()) }
+    var redoStack by remember { mutableStateOf<List<ForegroundHistorySnapshot>>(emptyList()) }
+
+    // Tools & Settings
+    var activeTool by remember { mutableStateOf(ActiveTool.PEN) }
+    var penSettings by remember { mutableStateOf(PenSettings()) }
+    var highlighterSettings by remember { mutableStateOf(HighlighterSettings()) }
+    var laserSettings by remember { mutableStateOf(LaserSettings()) }
+
+    // Popovers & Modals
+    var showToolPopover by remember { mutableStateOf(false) }
+    var showPageManager by remember { mutableStateOf(false) }
+    var showZoomPopover by remember { mutableStateOf(false) }
+    var showGoToPage by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var insertPlacement by remember { mutableStateOf(InsertPlacement.AFTER_CURRENT) }
+
+    // Selected interactive overlay (shape or floating image)
+    var selectedShapeId by remember { mutableStateOf<String?>(null) }
+    var selectedImageId by remember { mutableStateOf<String?>(null) }
+    var croppingImage by remember { mutableStateOf<PageImageOverlay?>(null) }
+
+    // Zoom, Pan & Frame Lock
+    var targetScale by remember { mutableFloatStateOf(1f) }
+    var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var isFrameLocked by remember { mutableStateOf(false) }
+    var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+
+    val animatedScale by animateFloatAsState(
+        targetValue = targetScale,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "zoomScale",
+    )
+
+    // Current rendered page + eraser cursor + fading laser trail
+    var renderedPage by remember { mutableStateOf<LoadedPageRender?>(null) }
+    var eraserCursor by remember { mutableStateOf<Offset?>(null) }
+    var laserPoints by remember { mutableStateOf<List<LaserPoint>>(emptyList()) }
+    var laserNowMs by remember { mutableLongStateOf(SystemClock.uptimeMillis()) }
+    var currentLaserStrokeId by remember { mutableLongStateOf(1L) }
+
+    // Notify MainActivity
+    LaunchedEffect(showPageManager, showZoomPopover, showGoToPage, showToolPopover, croppingImage) {
+        onOverlayOpenChanged(
+            showPageManager || showZoomPopover || showGoToPage || showToolPopover || croppingImage != null,
+        )
+    }
+    LaunchedEffect(activeTool) { onActiveToolChanged(activeTool) }
+    LaunchedEffect(isFrameLocked) { onFrameLockedChanged(isFrameLocked) }
+
+    // Fading Laser Pen animation ticker (~60fps while points exist)
+    LaunchedEffect(laserPoints.isNotEmpty()) {
+        while (laserPoints.isNotEmpty()) {
+            val now = SystemClock.uptimeMillis()
+            laserNowMs = now
+            val alive = laserPoints.filter { now - it.timestampMs < 1400L }
+            if (alive.size != laserPoints.size) {
+                laserPoints = alive
+            }
+            delay(16L)
+        }
+    }
+
+    // Load saved manifest + first page data on launch
+    LaunchedEffect(Unit) {
+        val loaded = store.loadManifest()
+        val safeIdx = loaded.activePageIndex.coerceIn(0, (loaded.pages.size - 1).coerceAtLeast(0))
+        manifest = loaded.copy(activePageIndex = safeIdx)
+        val firstPageId = manifest.pages[safeIdx].id
+        strokesByPage = mapOf(firstPageId to store.loadPageStrokes(firstPageId))
+        overlaysByPage = mapOf(firstPageId to store.loadPageOverlays(firstPageId))
+        isInitialized = true
+    }
+
+    val activePage = manifest.pages.getOrElse(manifest.activePageIndex) { manifest.pages.first() }
+    val activePageStrokes = strokesByPage[activePage.id].orEmpty()
+    val activePageOverlays = overlaysByPage[activePage.id] ?: PageOverlayData()
+
+    // Anti-flicker synchronous handoff for Jetpack Ink 1.0.0
+    SideEffect {
+        if (pendingStrokes.isNotEmpty()) {
+            pendingStrokes = if (activePageStrokes.isEmpty()) {
+                emptyList()
+            } else {
+                pendingStrokes.filter { pending -> activePageStrokes.none { it === pending } }
+            }
+        }
+    }
+
+    val strokesToDraw = remember(activePageStrokes, pendingStrokes, manifest.darkMode) {
+        val combined = if (pendingStrokes.isEmpty()) {
+            activePageStrokes
+        } else {
+            activePageStrokes + pendingStrokes.filter { pending -> activePageStrokes.none { it === pending } }
+        }
+        combined.map { SmartColorInverter.adaptStrokeForTheme(it, manifest.darkMode) }
+    }
+
+    // Load page bitmap, strokes, overlays, overlay bitmaps, and prefetch ±2 nearby pages
+    LaunchedEffect(isInitialized, activePage.id, activePage.sourceAssetName, activePage.sourcePageIndex) {
+        if (!isInitialized) return@LaunchedEffect
+        pendingStrokes = emptyList()
+        selectedShapeId = null
+        selectedImageId = null
+        if (!strokesByPage.containsKey(activePage.id)) {
+            strokesByPage = strokesByPage + (activePage.id to store.loadPageStrokes(activePage.id))
+        }
+        if (!overlaysByPage.containsKey(activePage.id)) {
+            overlaysByPage = overlaysByPage + (activePage.id to store.loadPageOverlays(activePage.id))
+        }
+        renderedPage = bitmapCache.renderFullPage(activePage)
+        scope.launch {
+            bitmapCache.prefetchNearby(manifest.pages, manifest.activePageIndex)
+        }
+    }
+
+    // Ensure overlay image bitmaps are loaded into RAM cache
+    LaunchedEffect(activePageOverlays.images) {
+        activePageOverlays.images.forEach { img ->
+            if (!overlayBitmaps.containsKey(img.assetName)) {
+                bitmapCache.loadOverlayBitmap(img.assetName)?.let { bmp ->
+                    overlayBitmaps = overlayBitmaps + (img.assetName to bmp)
+                }
+            }
+        }
+    }
+
+    fun clampPan(offset: Offset, scale: Float): Offset {
+        if (scale <= 1.01f || canvasSize.width <= 0 || canvasSize.height <= 0) return Offset.Zero
+        val maxX = (canvasSize.width * (scale - 1f)) / 2f + 48f
+        val maxY = (canvasSize.height * (scale - 1f)) / 2f + 48f
+        return Offset(
+            x = offset.x.coerceIn(-maxX, maxX),
+            y = offset.y.coerceIn(-maxY, maxY),
+        )
+    }
+
+    fun buildForegroundMap(source: Map<String, PageOverlayData>): Map<String, PageOverlayData> =
+        source.mapValues { (_, data) ->
+            data.copy(images = data.images.filterNot { it.isEmbeddedInBackground })
+        }
+
+    fun restoreForegroundWithEmbeddedPreserved(
+        savedForeground: Map<String, PageOverlayData>,
+    ): Map<String, PageOverlayData> {
+        val allPageIds = (overlaysByPage.keys + savedForeground.keys)
+        return allPageIds.associateWith { pid ->
+            val embeddedNow = overlaysByPage[pid]?.images?.filter { it.isEmbeddedInBackground }.orEmpty()
+            val fg = savedForeground[pid] ?: PageOverlayData()
+            PageOverlayData(
+                shapes = fg.shapes,
+                images = embeddedNow + fg.images.filterNot { it.isEmbeddedInBackground },
+            )
+        }
+    }
+
+    fun pushUndoSnapshot() {
+        undoStack = (
+            undoStack + ForegroundHistorySnapshot(
+                manifest = manifest,
+                strokesByPage = strokesByPage,
+                foregroundOverlaysByPage = buildForegroundMap(overlaysByPage),
+            )
+            ).takeLast(40)
+        redoStack = emptyList()
+    }
+
+    fun persistState(
+        newManifest: NotebookManifest,
+        pageIdToSave: String? = null,
+        strokes: List<Stroke>? = null,
+        overlays: PageOverlayData? = null,
+    ) {
+        scope.launch {
+            store.saveManifest(newManifest)
+            if (pageIdToSave != null && strokes != null) {
+                store.savePageStrokes(pageIdToSave, strokes)
+            }
+            if (pageIdToSave != null && overlays != null) {
+                store.savePageOverlays(pageIdToSave, overlays)
+            }
+        }
+    }
+
+    fun resolveInsertIndex(currentIdx: Int, total: Int, placement: InsertPlacement): Int = when (placement) {
+        InsertPlacement.AFTER_CURRENT -> (currentIdx + 1).coerceIn(0, total)
+        InsertPlacement.BEFORE_CURRENT -> currentIdx.coerceIn(0, total)
+        InsertPlacement.FIRST_PAGE -> 0
+        InsertPlacement.LAST_PAGE -> total
+    }
+
+    fun insertPagesAtPlacement(newPages: List<NotebookPage>) {
+        if (newPages.isEmpty()) return
+        pushUndoSnapshot()
+        val insertIdx = resolveInsertIndex(manifest.activePageIndex, manifest.pages.size, insertPlacement)
+        val updated = manifest.pages.toMutableList().apply { addAll(insertIdx, newPages) }
+        val nextManifest = manifest.copy(pages = updated, activePageIndex = insertIdx)
+        manifest = nextManifest
+        persistState(nextManifest)
+        scope.launch {
+            snackbarHostState.showSnackbar("Added ${newPages.size} page(s) (${insertPlacement.label})")
+        }
+    }
+
+    fun jumpToPageIndex(newIndex: Int) {
+        val clamped = newIndex.coerceIn(0, (manifest.pages.size - 1).coerceAtLeast(0))
+        if (clamped == manifest.activePageIndex) return
+        val nextManifest = manifest.copy(activePageIndex = clamped)
+        manifest = nextManifest
+        targetScale = 1f
+        panOffset = Offset.Zero
+        persistState(nextManifest)
+    }
+
+    fun performUndo() {
+        val prev = undoStack.lastOrNull() ?: return
+        redoStack = redoStack + ForegroundHistorySnapshot(
+            manifest = manifest,
+            strokesByPage = strokesByPage,
+            foregroundOverlaysByPage = buildForegroundMap(overlaysByPage),
+        )
+        undoStack = undoStack.dropLast(1)
+        manifest = prev.manifest
+        strokesByPage = prev.strokesByPage
+        overlaysByPage = restoreForegroundWithEmbeddedPreserved(prev.foregroundOverlaysByPage)
+        val pid = manifest.pages[manifest.activePageIndex].id
+        persistState(manifest, pid, strokesByPage[pid].orEmpty(), overlaysByPage[pid] ?: PageOverlayData())
+    }
+
+    fun performRedo() {
+        val next = redoStack.lastOrNull() ?: return
+        undoStack = undoStack + ForegroundHistorySnapshot(
+            manifest = manifest,
+            strokesByPage = strokesByPage,
+            foregroundOverlaysByPage = buildForegroundMap(overlaysByPage),
+        )
+        redoStack = redoStack.dropLast(1)
+        manifest = next.manifest
+        strokesByPage = next.strokesByPage
+        overlaysByPage = restoreForegroundWithEmbeddedPreserved(next.foregroundOverlaysByPage)
+        val pid = manifest.pages[manifest.activePageIndex].id
+        persistState(manifest, pid, strokesByPage[pid].orEmpty(), overlaysByPage[pid] ?: PageOverlayData())
+    }
+
+    fun updateActiveOverlays(transform: (PageOverlayData) -> PageOverlayData, recordUndo: Boolean = true) {
+        if (recordUndo) pushUndoSnapshot()
+        val nextData = transform(activePageOverlays)
+        overlaysByPage = overlaysByPage + (activePage.id to nextData)
+        persistState(manifest, activePage.id, overlays = nextData)
+    }
+
+    // SAF Pickers
+    val importPdfLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                runCatching { insertPagesAtPlacement(importer.importPdf(uri)) }
+                    .onFailure { snackbarHostState.showSnackbar("PDF import failed: ${it.localizedMessage}") }
+            }
+        }
+    }
+
+    val importImagesAsPagesLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            scope.launch {
+                runCatching { insertPagesAtPlacement(importer.importImagesAsPages(uris)) }
+                    .onFailure { snackbarHostState.showSnackbar("Image import failed: ${it.localizedMessage}") }
+            }
+        }
+    }
+
+    val insertOverlayImageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                runCatching {
+                    val w = canvasSize.width.toFloat().coerceAtLeast(800f)
+                    val h = canvasSize.height.toFloat().coerceAtLeast(1000f)
+                    val overlay = importer.importOverlayImage(uri, w, h)
+                    updateActiveOverlays({ it.copy(images = it.images + overlay) })
+                    selectedImageId = overlay.id
+                    selectedShapeId = null
+                    snackbarHostState.showSnackbar("Image added — drag to move, crop, or Embed to Background")
+                }.onFailure { snackbarHostState.showSnackbar("Could not insert image: ${it.localizedMessage}") }
+            }
+        }
+    }
+
+    val backupZipLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) {
+            scope.launch {
+                runCatching {
+                    val count = store.exportBackupZip(uri)
+                    snackbarHostState.showSnackbar("Backup saved ($count files)")
+                }.onFailure { snackbarHostState.showSnackbar("Backup failed: ${it.localizedMessage}") }
+            }
+        }
+    }
+
+    val restoreZipLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                runCatching {
+                    val restored = store.restoreBackupZip(uri)
+                    val safeIdx = restored.activePageIndex.coerceIn(0, (restored.pages.size - 1).coerceAtLeast(0))
+                    manifest = restored.copy(activePageIndex = safeIdx)
+                    val pid = manifest.pages[safeIdx].id
+                    strokesByPage = mapOf(pid to store.loadPageStrokes(pid))
+                    overlaysByPage = mapOf(pid to store.loadPageOverlays(pid))
+                    undoStack = emptyList()
+                    redoStack = emptyList()
+                    renderedPage = bitmapCache.renderFullPage(manifest.pages[safeIdx])
+                    snackbarHostState.showSnackbar("Backup restored (${manifest.pages.size} pages)")
+                }.onFailure { snackbarHostState.showSnackbar("Restore failed: ${it.localizedMessage}") }
+            }
+        }
+    }
+
+    // Active Jetpack Ink 1.0.0 Brush
+    val currentInkBrush = remember(activeTool, penSettings, highlighterSettings, manifest.darkMode) {
+        when (activeTool) {
+            ActiveTool.HIGHLIGHTER -> Brush.createWithComposeColor(
+                family = StockBrushes.highlighter(),
+                color = Color(highlighterSettings.colorArgb).copy(alpha = 0.42f),
+                size = highlighterSettings.thickness,
+                epsilon = 0.25f,
+            )
+            else -> {
+                val family = when {
+                    penSettings.lineStyle == LineStyle.DASHED -> StockBrushes.dashedLine()
+                    penSettings.brushKind == PenBrushKind.BALL -> StockBrushes.marker()
+                    else -> StockBrushes.pressurePen()
+                }
+                val sizeBoost = if (penSettings.brushKind == PenBrushKind.CALLIGRAPHY) 1.25f else 1.0f
+                val adaptedColor = SmartColorInverter.adaptInkColorForTheme(penSettings.colorArgb, manifest.darkMode)
+                Brush.createWithComposeColor(
+                    family = family,
+                    color = Color(adaptedColor),
+                    size = (penSettings.thickness * sizeBoost).coerceIn(1f, 60f),
+                    epsilon = if (penSettings.stabilization > 0) 0.25f else 0.1f,
+                )
+            }
+        }
+    }
+
+    val canvasStrokeRenderer = remember { CanvasStrokeRenderer.create() }
+    val identityMatrix = remember { AndroidMatrix() }
+
+    val usedRamMb = remember(strokesToDraw.size, activePage.id, renderedPage) {
+        val rt = Runtime.getRuntime()
+        ((rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L)).toInt()
+    }
+
+    fun screenToPageCoords(screenOffset: Offset): Offset {
+        val cw = canvasSize.width.toFloat().coerceAtLeast(1f)
+        val ch = canvasSize.height.toFloat().coerceAtLeast(1f)
+        val cx = cw / 2f
+        val cy = ch / 2f
+        return Offset(
+            x = (screenOffset.x - panOffset.x - cx) / animatedScale + cx,
+            y = (screenOffset.y - panOffset.y - cy) / animatedScale + cy,
+        )
+    }
+
+    fun handleCanvasTap(tapOffset: Offset) {
+        val pagePt = screenToPageCoords(tapOffset)
+
+        // 1. Check floating image hit
+        val hitImg = activePageOverlays.images
+            .filterNot { it.isEmbeddedInBackground }
+            .lastOrNull { img ->
+                abs(pagePt.x - img.centerX) <= img.width / 2f &&
+                    abs(pagePt.y - img.centerY) <= img.height / 2f
+            }
+        if (hitImg != null) {
+            selectedImageId = hitImg.id
+            selectedShapeId = null
+            return
+        }
+
+        // 2. Check snapped shape hit
+        val hitShape = activePageOverlays.shapes.lastOrNull { sh ->
+            abs(pagePt.x - sh.centerX) <= (sh.width / 2f + 22f) &&
+                abs(pagePt.y - sh.centerY) <= (sh.height / 2f + 22f)
+        }
+        if (hitShape != null) {
+            selectedShapeId = hitShape.id
+            selectedImageId = null
+            return
+        }
+
+        selectedImageId = null
+        selectedShapeId = null
+
+        // 3. Check Android 16 PDF GotoLinks
+        val pageData = renderedPage ?: return
+        if (pageData.gotoLinks.isEmpty() || canvasSize.width <= 0 || canvasSize.height <= 0) return
+        val bmp = pageData.bitmap ?: return
+        val cw = canvasSize.width.toFloat()
+        val ch = canvasSize.height.toFloat()
+        val fitScale = min(cw / bmp.width.toFloat(), ch / bmp.height.toFloat())
+        val drawW = bmp.width * fitScale
+        val drawH = bmp.height * fitScale
+        val left = (cw - drawW) / 2f
+        val top = (ch - drawH) / 2f
+        if (pagePt.x < left || pagePt.x > left + drawW || pagePt.y < top || pagePt.y > top + drawH) return
+
+        val pdfX = ((pagePt.x - left) / drawW) * pageData.pdfWidthPts
+        val pdfY = ((pagePt.y - top) / drawH) * pageData.pdfHeightPts
+        val hit = pageData.gotoLinks.firstOrNull { link ->
+            link.boundsInPdfPoints.any { rect ->
+                pdfX >= rect.left - 6f && pdfX <= rect.right + 6f &&
+                    pdfY >= rect.top - 6f && pdfY <= rect.bottom + 6f
+            }
+        } ?: return
+
+        val targetNotebookIndex = manifest.pages.indexOfFirst { p ->
+            p.kind == PageKind.PDF_PAGE &&
+                p.sourceAssetName == activePage.sourceAssetName &&
+                p.sourcePageIndex == hit.targetPdfPageIndex
+        }
+        if (targetNotebookIndex >= 0) {
+            jumpToPageIndex(targetNotebookIndex)
+            scope.launch { snackbarHostState.showSnackbar("Jumped to Page ${targetNotebookIndex + 1}") }
+        }
+    }
+
+    val colorScheme = if (manifest.darkMode) {
+        darkColorScheme(
+            background = Color(0xFF000000),
+            surface = Color(0xFF141416),
+            surfaceVariant = Color(0xFF222226),
+            primary = Color(0xFF39FF14),
+            onPrimary = Color.Black,
+        )
+    } else {
+        lightColorScheme()
+    }
+
+    MaterialTheme(colorScheme = colorScheme) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(if (manifest.darkMode) Color.Black else Color(0xFFECEFF1)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding(),
+            ) {
+                // PERMANENTLY PINNED TOP TOOLBAR (zIndex 10f so zoomed canvas NEVER covers it)
+                Surface(
+                    tonalElevation = 4.dp,
+                    shadowElevation = 6.dp,
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .zIndex(10f),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        IconButton(onClick = { showPageManager = true }) {
+                            Icon(Icons.Default.GridView, contentDescription = "Page Manager")
+                        }
+
+                        // Pen (tap when active opens Notewise Pen + Grid/Spectrum popover)
+                        FilterChip(
+                            selected = activeTool == ActiveTool.PEN,
+                            onClick = {
+                                if (activeTool == ActiveTool.PEN) {
+                                    showToolPopover = !showToolPopover
+                                } else {
+                                    activeTool = ActiveTool.PEN
+                                    showToolPopover = false
+                                }
+                            },
+                            leadingIcon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(penSettings.colorArgb))
+                                        .border(1.dp, Color.White.copy(alpha = 0.6f), CircleShape),
+                                )
+                            },
+                            label = { Text("Pen") },
+                        )
+
+                        // Highlighter
+                        FilterChip(
+                            selected = activeTool == ActiveTool.HIGHLIGHTER,
+                            onClick = {
+                                if (activeTool == ActiveTool.HIGHLIGHTER) {
+                                    showToolPopover = !showToolPopover
+                                } else {
+                                    activeTool = ActiveTool.HIGHLIGHTER
+                                    showToolPopover = false
+                                }
+                            },
+                            leadingIcon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(highlighterSettings.colorArgb)),
+                                )
+                            },
+                            label = { Text("Highlight") },
+                        )
+
+                        // Eraser
+                        FilterChip(
+                            selected = activeTool == ActiveTool.ERASER,
+                            onClick = {
+                                activeTool = ActiveTool.ERASER
+                                showToolPopover = false
+                            },
+                            leadingIcon = { Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("Eraser") },
+                        )
+
+                        // Fading Laser Pen
+                        FilterChip(
+                            selected = activeTool == ActiveTool.LASER,
+                            onClick = {
+                                if (activeTool == ActiveTool.LASER) {
+                                    showToolPopover = !showToolPopover
+                                } else {
+                                    activeTool = ActiveTool.LASER
+                                    showToolPopover = false
+                                }
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.Flare,
+                                    contentDescription = null,
+                                    tint = Color(laserSettings.colorArgb),
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = { Text("Laser") },
+                        )
+
+                        // Links / Hand
+                        FilterChip(
+                            selected = activeTool == ActiveTool.HAND_LINK,
+                            onClick = {
+                                activeTool = ActiveTool.HAND_LINK
+                                showToolPopover = false
+                            },
+                            leadingIcon = { Icon(Icons.Default.PanTool, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("Links") },
+                        )
+
+                        // Insert Image Overlay onto page
+                        IconButton(onClick = { insertOverlayImageLauncher.launch(arrayOf("image/*")) }) {
+                            Icon(Icons.Default.AddPhotoAlternate, contentDescription = "Insert Image on Page")
+                        }
+
+                        // Undo / Redo (Layer-aware)
+                        val undoTint by animateColorAsState(
+                            if (undoStack.isNotEmpty()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f),
+                            label = "undoTint",
+                        )
+                        val redoTint by animateColorAsState(
+                            if (redoStack.isNotEmpty()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f),
+                            label = "redoTint",
+                        )
+                        IconButton(onClick = { performUndo() }, enabled = undoStack.isNotEmpty()) {
+                            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo", tint = undoTint)
+                        }
+                        IconButton(onClick = { performRedo() }, enabled = redoStack.isNotEmpty()) {
+                            Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = "Redo", tint = redoTint)
+                        }
+
+                        // Dark Mode Toggle
+                        IconButton(
+                            onClick = {
+                                val next = manifest.copy(darkMode = !manifest.darkMode)
+                                manifest = next
+                                persistState(next)
+                            },
+                        ) {
+                            Icon(
+                                imageVector = if (manifest.darkMode) Icons.Default.LightMode else Icons.Default.DarkMode,
+                                contentDescription = "Toggle Dark Mode",
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = { jumpToPageIndex(manifest.activePageIndex - 1) },
+                            enabled = manifest.activePageIndex > 0,
+                        ) { Text("Prev") }
+
+                        OutlinedButton(
+                            onClick = { jumpToPageIndex(manifest.activePageIndex + 1) },
+                            enabled = manifest.activePageIndex < manifest.pages.size - 1,
+                        ) { Text("Next") }
+
+                        // Overflow menu: Import PDF, PDF Dark Inversion, Palm Rejection, Backup/Restore ZIP
+                        Box {
+                            IconButton(onClick = { showOverflowMenu = true }) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "More options")
+                            }
+                            DropdownMenu(
+                                expanded = showOverflowMenu,
+                                onDismissRequest = { showOverflowMenu = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Import PDF") },
+                                    leadingIcon = { Icon(Icons.Default.PictureAsPdf, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        importPdfLauncher.launch(arrayOf("application/pdf"))
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Import Images as Pages") },
+                                    leadingIcon = { Icon(Icons.Default.Image, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        importImagesAsPagesLauncher.launch(arrayOf("image/*"))
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (manifest.invertPdfInDarkMode) "PDF Dark Inversion: ON" else "PDF Dark Inversion: OFF",
+                                        )
+                                    },
+                                    leadingIcon = { Icon(Icons.Default.AutoFixHigh, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        val next = manifest.copy(invertPdfInDarkMode = !manifest.invertPdfInDarkMode)
+                                        manifest = next
+                                        persistState(next)
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text(if (stylusOnlyMode) "Palm Rejection: ON" else "Palm Rejection: OFF") },
+                                    leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        onStylusOnlyToggle(!stylusOnlyMode)
+                                    },
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("Backup Notebook (.zip)") },
+                                    leadingIcon = { Icon(Icons.Default.Backup, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        backupZipLauncher.launch("Noteflow_Backup.zip")
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Restore Backup (.zip)") },
+                                    leadingIcon = { Icon(Icons.Default.Restore, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        restoreZipLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
+                                    },
+                                )
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("API ${Build.VERSION.SDK_INT} | Links: ${renderedPage?.gotoLinks?.size ?: 0} | ${usedRamMb}MB") },
+                                    enabled = false,
+                                    onClick = {},
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // CLIPPED MAIN CANVAS AREA (stays strictly below Top Toolbar at 100%–400% zoom)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clipToBounds()
+                        .zIndex(0f)
+                        .onGloballyPositioned { coords ->
+                            onCanvasTopYChanged(coords.positionInWindow().y)
+                        }
+                        .onSizeChanged { canvasSize = it }
+                        .background(if (manifest.darkMode) Color(0xFF000000) else Color(0xFFCFD8DC))
+                        // UNIFIED FINGER GESTURE LAYER (PointerEventPass.Initial):
+                        // - Stylus passes untouched to InProgressStrokes / Eraser / Laser
+                        // - 2-finger pinch zooms & pans in ALL tools when unlocked
+                        // - 1-finger drag scrolls pages at 100%, or pans freely 2D (X+Y) when zoomed > 100%
+                        .pointerInput(
+                            isFrameLocked,
+                            stylusOnlyMode,
+                            activeTool,
+                            manifest.activePageIndex,
+                            manifest.pages.size,
+                            canvasSize,
+                        ) {
+                            awaitEachPointerEventScope {
+                                var fingerDownPos: Offset? = null
+                                var fingerTotalDrag = Offset.Zero
+                                var pageScrollConsumedInGesture = false
+                                var wasMultiTouch = false
+
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val changes = event.changes
+                                    if (changes.isEmpty()) continue
+
+                                    val hasStylus = changes.any {
+                                        it.type == PointerType.Stylus || it.type == PointerType.Eraser
+                                    }
+                                    // Always let stylus pass straight through to drawing/erasing/laser
+                                    if (hasStylus) continue
+
+                                    val shouldInterceptTouch = stylusOnlyMode ||
+                                        activeTool == ActiveTool.HAND_LINK ||
+                                        changes.size >= 2
+
+                                    if (!shouldInterceptTouch) continue
+
+                                    val pressedCount = changes.count { it.pressed }
+
+                                    if (pressedCount >= 2) {
+                                        wasMultiTouch = true
+                                        if (!isFrameLocked) {
+                                            val zoom = event.calculateZoom()
+                                            val pan = event.calculatePan()
+                                            if (zoom != 1f || pan != Offset.Zero) {
+                                                val nextScale = (targetScale * zoom).coerceIn(1f, 4f)
+                                                targetScale = nextScale
+                                                panOffset = clampPan(panOffset + pan, nextScale)
+                                            }
+                                        }
+                                        changes.forEach { it.consume() }
+                                    } else if (pressedCount == 1) {
+                                        val c = changes.first()
+                                        if (!c.previousPressed && c.pressed) {
+                                            fingerDownPos = c.position
+                                            fingerTotalDrag = Offset.Zero
+                                            pageScrollConsumedInGesture = false
+                                            wasMultiTouch = false
+                                        } else if (c.previousPressed && c.pressed && !wasMultiTouch) {
+                                            val delta = c.position - c.previousPosition
+                                            fingerTotalDrag += delta
+                                            if (!isFrameLocked) {
+                                                if (targetScale > 1.05f) {
+                                                    // Zoomed in (e.g., 250%–400%): FREE 2D PAN in any direction (X & Y)
+                                                    panOffset = clampPan(panOffset + delta, targetScale)
+                                                } else if (!pageScrollConsumedInGesture) {
+                                                    // At 100% Fit: 1-finger vertical scroll up/down between pages
+                                                    if (fingerTotalDrag.y <= -110f && manifest.activePageIndex < manifest.pages.size - 1) {
+                                                        pageScrollConsumedInGesture = true
+                                                        jumpToPageIndex(manifest.activePageIndex + 1)
+                                                    } else if (fingerTotalDrag.y >= 110f && manifest.activePageIndex > 0) {
+                                                        pageScrollConsumedInGesture = true
+                                                        jumpToPageIndex(manifest.activePageIndex - 1)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        // Consume single-finger touch so InProgressStrokes never draws finger ink
+                                        c.consume()
+                                    } else {
+                                        // Finger lifted: check if it was a clean tap (PDF links / select shape or image)
+                                        val start = fingerDownPos
+                                        if (start != null && !wasMultiTouch &&
+                                            hypot(fingerTotalDrag.x, fingerTotalDrag.y) < 18f
+                                        ) {
+                                            handleCanvasTap(start)
+                                        }
+                                        fingerDownPos = null
+                                        fingerTotalDrag = Offset.Zero
+                                        pageScrollConsumedInGesture = false
+                                        wasMultiTouch = false
+                                    }
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val animatedRotation by animateFloatAsState(
+                        targetValue = activePage.rotationDegrees.toFloat(),
+                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                        label = "canvasRot",
+                    )
+
+                    // Zoomed + Panned + Rotated Page Surface
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = animatedScale
+                                scaleY = animatedScale
+                                translationX = panOffset.x
+                                translationY = panOffset.y
+                                rotationZ = animatedRotation
+                            },
+                    ) {
+                        // Layer 0: Page Background (PDF / Image Page / True Black or White Ruled Paper)
+                        val bmp = renderedPage?.bitmap
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "Page ${manifest.activePageIndex + 1}",
+                                contentScale = ContentScale.Fit,
+                                colorFilter = if (manifest.darkMode && manifest.invertPdfInDarkMode && activePage.kind == PageKind.PDF_PAGE) {
+                                    SmartColorInverter.pdfDarkColorFilter
+                                } else {
+                                    null
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Canvas(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(if (manifest.darkMode) Color(0xFF000000) else Color.White),
+                            ) {
+                                val lineColor = if (manifest.darkMode) Color(0xFF1F242B) else Color(0xFFE3F2FD)
+                                val spacing = 56f
+                                var y = spacing
+                                while (y < size.height) {
+                                    drawLine(
+                                        color = lineColor,
+                                        start = Offset(0f, y),
+                                        end = Offset(size.width, y),
+                                        strokeWidth = 2f,
+                                    )
+                                    y += spacing
+                                }
+                            }
+                        }
+
+                        // Layer 0.5: Embedded Background Images (locked under ink, immune to ink Undo)
+                        activePageOverlays.images
+                            .filter { it.isEmbeddedInBackground }
+                            .forEach { img ->
+                                overlayBitmaps[img.assetName]?.let { ovBmp ->
+                                    val leftDp = with(density) { (img.centerX - img.width / 2f).toDp() }
+                                    val topDp = with(density) { (img.centerY - img.height / 2f).toDp() }
+                                    val wDp = with(density) { img.width.toDp() }
+                                    val hDp = with(density) { img.height.toDp() }
+                                    Image(
+                                        bitmap = ovBmp.asImageBitmap(),
+                                        contentDescription = "Embedded background image",
+                                        contentScale = ContentScale.FillBounds,
+                                        modifier = Modifier
+                                            .offset(x = leftDp, y = topDp)
+                                            .size(width = wDp, height = hDp)
+                                            .graphicsLayer { rotationZ = img.rotationDegrees },
+                                    )
+                                }
+                            }
+
+                        // Layer 1: Dry finalized Jetpack Ink strokes + Snapped Vector Shapes + Fading Laser
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val nativeCanvas = drawContext.canvas.nativeCanvas
+                            strokesToDraw.forEach { stroke ->
+                                nativeCanvas.withSave {
+                                    canvasStrokeRenderer.draw(
+                                        canvas = this,
+                                        stroke = stroke,
+                                        strokeToScreenTransform = identityMatrix,
+                                    )
+                                }
+                            }
+
+                            // Snapped Vector Shapes
+                            activePageOverlays.shapes.forEach { shape ->
+                                val adaptedColor = Color(
+                                    SmartColorInverter.adaptInkColorForTheme(shape.colorIntArgb, manifest.darkMode),
+                                )
+                                val strokeStyle = ComposeStroke(
+                                    width = shape.strokeWidth,
+                                    cap = StrokeCap.Round,
+                                    pathEffect = if (shape.isDashed) {
+                                        PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f)
+                                    } else {
+                                        null
+                                    },
+                                )
+                                withTransform({
+                                    rotate(degrees = shape.rotationDegrees, pivot = Offset(shape.centerX, shape.centerY))
+                                }) {
+                                    val left = shape.centerX - shape.width / 2f
+                                    val top = shape.centerY - shape.height / 2f
+                                    when (shape.kind) {
+                                        ShapeKind.LINE -> {
+                                            drawLine(
+                                                color = adaptedColor,
+                                                start = Offset(shape.centerX - shape.lineDx, shape.centerY - shape.lineDy),
+                                                end = Offset(shape.centerX + shape.lineDx, shape.centerY + shape.lineDy),
+                                                strokeWidth = shape.strokeWidth,
+                                                cap = StrokeCap.Round,
+                                                pathEffect = if (shape.isDashed) PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f) else null,
+                                            )
+                                        }
+                                        ShapeKind.RECTANGLE -> {
+                                            drawRect(
+                                                color = adaptedColor,
+                                                topLeft = Offset(left, top),
+                                                size = Size(shape.width, shape.height),
+                                                style = strokeStyle,
+                                            )
+                                        }
+                                        ShapeKind.ELLIPSE -> {
+                                            drawOval(
+                                                color = adaptedColor,
+                                                topLeft = Offset(left, top),
+                                                size = Size(shape.width, shape.height),
+                                                style = strokeStyle,
+                                            )
+                                        }
+                                        ShapeKind.TRIANGLE -> {
+                                            val path = Path().apply {
+                                                moveTo(shape.centerX, top)
+                                                lineTo(left + shape.width, top + shape.height)
+                                                lineTo(left, top + shape.height)
+                                                close()
+                                            }
+                                            drawPath(path = path, color = adaptedColor, style = strokeStyle)
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Fading Laser Pen Trail
+                            if (laserPoints.size >= 2) {
+                                for (i in 1 until laserPoints.size) {
+                                    val p0 = laserPoints[i - 1]
+                                    val p1 = laserPoints[i]
+                                    if (p0.strokeId != p1.strokeId) continue
+                                    val age = (laserNowMs - p1.timestampMs).coerceAtLeast(0L)
+                                    val alpha = (1f - age / 1400f).coerceIn(0f, 1f)
+                                    if (alpha <= 0.01f) continue
+                                    val baseColor = Color(p1.colorArgb)
+                                    // Outer glow
+                                    drawLine(
+                                        color = baseColor.copy(alpha = alpha * 0.35f),
+                                        start = Offset(p0.x, p0.y),
+                                        end = Offset(p1.x, p1.y),
+                                        strokeWidth = p1.width * 2.4f,
+                                        cap = StrokeCap.Round,
+                                    )
+                                    // Bright core
+                                    drawLine(
+                                        color = Color.White.copy(alpha = alpha * 0.85f),
+                                        start = Offset(p0.x, p0.y),
+                                        end = Offset(p1.x, p1.y),
+                                        strokeWidth = p1.width * 0.7f,
+                                        cap = StrokeCap.Round,
+                                    )
+                                }
+                            }
+
+                            // Eraser cursor ring
+                            eraserCursor?.let { pos ->
+                                drawCircle(
+                                    color = Color(0x66EF5350),
+                                    radius = 28f,
+                                    center = pos,
+                                )
+                            }
+                        }
+
+                        // Layer 1.5: Floating (Non-Embedded) Image Overlays with Move / Resize / Crop / Embed
+                        activePageOverlays.images
+                            .filterNot { it.isEmbeddedInBackground }
+                            .forEach { img ->
+                                val isSelected = selectedImageId == img.id
+                                overlayBitmaps[img.assetName]?.let { ovBmp ->
+                                    val leftPx = (img.centerX - img.width / 2f).roundToInt()
+                                    val topPx = (img.centerY - img.height / 2f).roundToInt()
+                                    val wDp = with(density) { img.width.toDp() }
+                                    val hDp = with(density) { img.height.toDp() }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .offset { IntOffset(leftPx, topPx) }
+                                            .size(width = wDp, height = hDp)
+                                            .border(
+                                                width = if (isSelected) 2.5.dp else 0.dp,
+                                                color = if (isSelected) Color(0xFF39FF14) else Color.Transparent,
+                                            )
+                                            .pointerInput(img.id) {
+                                                detectDragGestures(
+                                                    onDragStart = { selectedImageId = img.id; selectedShapeId = null },
+                                                    onDrag = { change, dragAmount ->
+                                                        change.consume()
+                                                        updateActiveOverlays(
+                                                            transform = { data ->
+                                                                data.copy(
+                                                                    images = data.images.map {
+                                                                        if (it.id == img.id) {
+                                                                            it.copy(
+                                                                                centerX = it.centerX + dragAmount.x,
+                                                                                centerY = it.centerY + dragAmount.y,
+                                                                            )
+                                                                        } else it
+                                                                    },
+                                                                )
+                                                            },
+                                                            recordUndo = false,
+                                                        )
+                                                    },
+                                                )
+                                            },
+                                    ) {
+                                        Image(
+                                            bitmap = ovBmp.asImageBitmap(),
+                                            contentDescription = "Page image",
+                                            contentScale = ContentScale.FillBounds,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+
+                                        if (isSelected) {
+                                            // Resize handle (bottom-right)
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomEnd)
+                                                    .size(28.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color(0xFF39FF14))
+                                                    .pointerInput(img.id) {
+                                                        detectDragGestures { change, dragAmount ->
+                                                            change.consume()
+                                                            updateActiveOverlays(
+                                                                transform = { data ->
+                                                                    data.copy(
+                                                                        images = data.images.map {
+                                                                            if (it.id == img.id) {
+                                                                                it.copy(
+                                                                                    width = (it.width + dragAmount.x).coerceIn(80f, 1600f),
+                                                                                    height = (it.height + dragAmount.y).coerceIn(80f, 1600f),
+                                                                                )
+                                                                            } else it
+                                                                        },
+                                                                    )
+                                                                },
+                                                                recordUndo = false,
+                                                            )
+                                                        }
+                                                    },
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(Icons.Default.OpenWith, contentDescription = "Resize", tint = Color.Black, modifier = Modifier.size(16.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                        // Layer 1.6: Selected Shape Interactive Handles (Move, Corner Resize, Top Rotation Handle)
+                        activePageOverlays.shapes.firstOrNull { it.id == selectedShapeId }?.let { shape ->
+                            val leftPx = (shape.centerX - shape.width / 2f).roundToInt()
+                            val topPx = (shape.centerY - shape.height / 2f).roundToInt()
+                            val wDp = with(density) { shape.width.coerceAtLeast(48f).toDp() }
+                            val hDp = with(density) { shape.height.coerceAtLeast(48f).toDp() }
+
+                            Box(
+                                modifier = Modifier
+                                    .offset { IntOffset(leftPx, topPx) }
+                                    .size(width = wDp, height = hDp)
+                                    .border(1.5.dp, Color(0xFF00E5FF), RoundedCornerShape(4.dp))
+                                    .pointerInput(shape.id) {
+                                        detectDragGestures { change, dragAmount ->
+                                            change.consume()
+                                            updateActiveOverlays(
+                                                transform = { data ->
+                                                    data.copy(
+                                                        shapes = data.shapes.map {
+                                                            if (it.id == shape.id) {
+                                                                it.copy(
+                                                                    centerX = it.centerX + dragAmount.x,
+                                                                    centerY = it.centerY + dragAmount.y,
+                                                                )
+                                                            } else it
+                                                        },
+                                                    )
+                                                },
+                                                recordUndo = false,
+                                            )
+                                        }
+                                    },
+                            ) {
+                                // Top Rotation Handle
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .offset(y = (-34).dp)
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF00E5FF))
+                                        .pointerInput(shape.id) {
+                                            detectDragGestures { change, dragAmount ->
+                                                change.consume()
+                                                updateActiveOverlays(
+                                                    transform = { data ->
+                                                        data.copy(
+                                                            shapes = data.shapes.map {
+                                                                if (it.id == shape.id) {
+                                                                    it.copy(rotationDegrees = (it.rotationDegrees + dragAmount.x * 0.6f) % 360f)
+                                                                } else it
+                                                            },
+                                                        )
+                                                    },
+                                                    recordUndo = false,
+                                                )
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Default.Refresh, contentDescription = "Rotate shape", tint = Color.Black, modifier = Modifier.size(16.dp))
+                                }
+
+                                // Bottom-right Resize Handle
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .size(26.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF39FF14))
+                                        .pointerInput(shape.id) {
+                                            detectDragGestures { change, dragAmount ->
+                                                change.consume()
+                                                updateActiveOverlays(
+                                                    transform = { data ->
+                                                        data.copy(
+                                                            shapes = data.shapes.map {
+                                                                if (it.id == shape.id) {
+                                                                    it.copy(
+                                                                        width = (it.width + dragAmount.x).coerceIn(36f, 1600f),
+                                                                        height = (it.height + dragAmount.y).coerceIn(36f, 1600f),
+                                                                        lineDx = it.lineDx + dragAmount.x * 0.5f,
+                                                                        lineDy = it.lineDy + dragAmount.y * 0.5f,
+                                                                    )
+                                                                } else it
+                                                            },
+                                                        )
+                                                    },
+                                                    recordUndo = false,
+                                                )
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(Icons.Default.OpenWith, contentDescription = "Resize shape", tint = Color.Black, modifier = Modifier.size(14.dp))
+                                }
+                            }
+                        }
+
+                        // Layer 2: Active Wet Input Handler (Jetpack Ink 1.0.0 / Eraser / Fading Laser)
+                        when (activeTool) {
+                            ActiveTool.PEN, ActiveTool.HIGHLIGHTER -> {
+                                InProgressStrokes(
+                                    defaultBrush = currentInkBrush,
+                                    nextBrush = { currentInkBrush },
+                                    onStrokesFinished = { newStrokes ->
+                                        if (newStrokes.isEmpty()) return@InProgressStrokes
+                                        val isPen = activeTool == ActiveTool.PEN
+
+                                        // 1. Check Scribble-to-Erase (in Pen mode)
+                                        if (isPen && penSettings.scribbleToErase && newStrokes.size == 1) {
+                                            val scribbleRect = ScribbleDetector.detectScribbleRect(newStrokes.first())
+                                            if (scribbleRect != null) {
+                                                val current = strokesByPage[activePage.id].orEmpty()
+                                                val remaining = current.filterNot { StrokeEraser.strokesIntersectRect(it, scribbleRect) }
+                                                if (remaining.size != current.size) {
+                                                    pushUndoSnapshot()
+                                                    strokesByPage = strokesByPage + (activePage.id to remaining)
+                                                    persistState(manifest, activePage.id, strokes = remaining)
+                                                }
+                                                return@InProgressStrokes
+                                            }
+                                        }
+
+                                        // 2. Check Hold-to-Draw Shape Snapping (in Pen mode)
+                                        if (isPen && penSettings.holdToDrawShape && newStrokes.size == 1) {
+                                            val snapped = ShapeRecognizer.tryRecognizeShape(
+                                                stroke = newStrokes.first(),
+                                                isDashed = penSettings.lineStyle == LineStyle.DASHED,
+                                            )
+                                            if (snapped != null) {
+                                                updateActiveOverlays({ it.copy(shapes = it.shapes + snapped) })
+                                                selectedShapeId = snapped.id
+                                                return@InProgressStrokes
+                                            }
+                                        }
+
+                                        // 3. Normal stroke commit (with optional Stabilization if > 0)
+                                        val processed = if (isPen && penSettings.stabilization > 0) {
+                                            newStrokes.map { StrokeStabilizer.smoothIfNeeded(it, penSettings.stabilization) }
+                                        } else {
+                                            newStrokes
+                                        }
+                                        pushUndoSnapshot()
+                                        pendingStrokes = pendingStrokes + processed
+                                        val updated = activePageStrokes + processed
+                                        strokesByPage = strokesByPage + (activePage.id to updated)
+                                        persistState(manifest, activePage.id, strokes = updated)
+                                    },
+                                )
+                            }
+
+                            ActiveTool.ERASER -> {
+                                var erasedInGesture by remember { mutableStateOf(false) }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .pointerInput(activePage.id) {
+                                            detectDragGestures(
+                                                onDragStart = { offset ->
+                                                    erasedInGesture = false
+                                                    eraserCursor = offset
+                                                },
+                                                onDragEnd = {
+                                                    eraserCursor = null
+                                                    if (erasedInGesture) {
+                                                        persistState(
+                                                            manifest,
+                                                            activePage.id,
+                                                            strokes = strokesByPage[activePage.id].orEmpty(),
+                                                        )
+                                                    }
+                                                },
+                                                onDragCancel = { eraserCursor = null },
+                                                onDrag = { change, _ ->
+                                                    val pos = change.position
+                                                    eraserCursor = pos
+                                                    val current = strokesByPage[activePage.id].orEmpty()
+                                                    val remaining = current.filterNot { StrokeEraser.hitsStroke(it, pos.x, pos.y) }
+                                                    if (remaining.size != current.size) {
+                                                        if (!erasedInGesture) {
+                                                            pushUndoSnapshot()
+                                                            erasedInGesture = true
+                                                        }
+                                                        strokesByPage = strokesByPage + (activePage.id to remaining)
+                                                    }
+                                                    change.consume()
+                                                },
+                                            )
+                                        },
+                                )
+                            }
+
+                            ActiveTool.LASER -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .pointerInput(laserSettings) {
+                                            detectDragGestures(
+                                                onDragStart = { offset ->
+                                                    currentLaserStrokeId++
+                                                    val now = SystemClock.uptimeMillis()
+                                                    laserPoints = laserPoints + LaserPoint(
+                                                        x = offset.x,
+                                                        y = offset.y,
+                                                        timestampMs = now,
+                                                        colorArgb = laserSettings.colorArgb,
+                                                        width = laserSettings.thickness,
+                                                        strokeId = currentLaserStrokeId,
+                                                    )
+                                                },
+                                                onDrag = { change, _ ->
+                                                    change.consume()
+                                                    val pos = change.position
+                                                    val now = SystemClock.uptimeMillis()
+                                                    laserPoints = (
+                                                        laserPoints + LaserPoint(
+                                                            x = pos.x,
+                                                            y = pos.y,
+                                                            timestampMs = now,
+                                                            colorArgb = laserSettings.colorArgb,
+                                                            width = laserSettings.thickness,
+                                                            strokeId = currentLaserStrokeId,
+                                                        )
+                                                        ).takeLast(240)
+                                                },
+                                            )
+                                        },
+                                )
+                            }
+
+                            ActiveTool.HAND_LINK -> {
+                                // Handled by unified finger/tap navigation layer above
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Floating Action Bar for Selected Image (Crop / Embed to Background / Delete)
+            val selectedImg = activePageOverlays.images.firstOrNull { it.id == selectedImageId && !it.isEmbeddedInBackground }
+            if (selectedImg != null) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    tonalElevation = 8.dp,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(16.dp)
+                        .zIndex(12f),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        IconButton(onClick = { croppingImage = selectedImg }) {
+                            Icon(Icons.Default.Crop, contentDescription = "Crop Image")
+                        }
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                updateActiveOverlays({ data ->
+                                    data.copy(
+                                        images = data.images.map {
+                                            if (it.id == selectedImg.id) it.copy(isEmbeddedInBackground = true) else it
+                                        },
+                                    )
+                                })
+                                selectedImageId = null
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Image embedded to background (locked from ink Undo)")
+                                }
+                            },
+                            leadingIcon = { Icon(Icons.Default.Layers, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text("Embed to Background") },
+                        )
+                        IconButton(
+                            onClick = {
+                                updateActiveOverlays({ data ->
+                                    data.copy(images = data.images.filterNot { it.id == selectedImg.id })
+                                })
+                                selectedImageId = null
+                            },
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete Image", tint = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
+
+            // Floating Delete Button for Selected Shape
+            val selectedShape = activePageOverlays.shapes.firstOrNull { it.id == selectedShapeId }
+            if (selectedShape != null) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    tonalElevation = 8.dp,
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(16.dp)
+                        .zIndex(12f),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text("Shape (${selectedShape.kind.name.lowercase()})", style = MaterialTheme.typography.labelMedium)
+                        IconButton(
+                            onClick = {
+                                updateActiveOverlays({ data ->
+                                    data.copy(shapes = data.shapes.filterNot { it.id == selectedShape.id })
+                                })
+                                selectedShapeId = null
+                            },
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete Shape", tint = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
+
+            // Bottom-left Notewise-style Zoom / Lock / Page Jump Pill
+            BottomStatusPill(
+                zoomPercent = (animatedScale * 100f).roundToInt(),
+                isFrameLocked = isFrameLocked,
+                currentPageNumber = manifest.activePageIndex + 1,
+                totalPages = manifest.pages.size,
+                onZoomPillClick = { showZoomPopover = true },
+                onToggleFrameLock = { isFrameLocked = !isFrameLocked },
+                onPageNumberClick = { showGoToPage = true },
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(16.dp)
+                    .zIndex(12f),
+            )
+
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 16.dp)
+                    .zIndex(15f),
+            )
+
+            // Tool Settings Popover (Notewise Pen / Highlighter / Laser + Grid & Spectrum Color Picker)
+            ToolSettingsPopoverOverlay(
+                visible = showToolPopover,
+                activeTool = activeTool,
+                penSettings = penSettings,
+                highlighterSettings = highlighterSettings,
+                laserSettings = laserSettings,
+                onPenSettingsChange = { penSettings = it },
+                onHighlighterSettingsChange = { highlighterSettings = it },
+                onLaserSettingsChange = { laserSettings = it },
+                onDismiss = { showToolPopover = false },
+            )
+
+            // Zoom-to-Fit & Lock Popover
+            ZoomPopoverOverlay(
+                visible = showZoomPopover,
+                zoomPercent = (animatedScale * 100f).roundToInt(),
+                isFrameLocked = isFrameLocked,
+                onZoomToFit = {
+                    targetScale = 1f
+                    panOffset = Offset.Zero
+                },
+                onSetZoom = { z ->
+                    targetScale = z
+                    panOffset = if (z <= 1.01f) Offset.Zero else clampPan(panOffset, z)
+                },
+                onToggleFrameLock = { isFrameLocked = it },
+                onDismiss = { showZoomPopover = false },
+            )
+
+            // Go-to-Page Modal
+            GoToPageModal(
+                visible = showGoToPage,
+                currentPageNumber = manifest.activePageIndex + 1,
+                totalPages = manifest.pages.size,
+                onJumpToPageIndex = { jumpToPageIndex(it) },
+                onDismiss = { showGoToPage = false },
+            )
+
+            // Interactive Image Crop Dialog
+            croppingImage?.let { imgToCrop ->
+                val bmp = overlayBitmaps[imgToCrop.assetName]
+                if (bmp != null) {
+                    ImageCropDialog(
+                        bitmap = bmp,
+                        onConfirmCrop = { l, t, r, b ->
+                            croppingImage = null
+                            scope.launch {
+                                runCatching {
+                                    val (newAsset, newAspect) = importer.cropOverlayAsset(imgToCrop.assetName, l, t, r, b)
+                                    bitmapCache.loadOverlayBitmap(newAsset)?.let { newBmp ->
+                                        overlayBitmaps = overlayBitmaps + (newAsset to newBmp)
+                                    }
+                                    updateActiveOverlays({ data ->
+                                        data.copy(
+                                            images = data.images.map {
+                                                if (it.id == imgToCrop.id) {
+                                                    it.copy(assetName = newAsset, height = (it.width * newAspect).coerceIn(80f, 1400f))
+                                                } else it
+                                            },
+                                        )
+                                    })
+                                    snackbarHostState.showSnackbar("Image cropped")
+                                }.onFailure {
+                                    snackbarHostState.showSnackbar("Crop failed: ${it.localizedMessage}")
+                                }
+                            }
+                        },
+                        onDismiss = { croppingImage = null },
+                    )
+                } else {
+                    croppingImage = null
+                }
+            }
+
+            // Notewise-Style Page Manager Grid with Finger & Stylus Drag-and-Drop Reordering
+            PageManagerOverlay(
+                visible = showPageManager,
+                pages = manifest.pages,
+                activePageIndex = manifest.activePageIndex,
+                bitmapCache = bitmapCache,
+                insertPlacement = insertPlacement,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                onPlacementChange = { insertPlacement = it },
+                onSelectPage = { jumpToPageIndex(it) },
+                onReorderPage = { fromIndex, toIndex ->
+                    if (fromIndex in manifest.pages.indices && toIndex in manifest.pages.indices && fromIndex != toIndex) {
+                        val activeId = activePage.id
+                        val updated = manifest.pages.toMutableList()
+                        val moved = updated.removeAt(fromIndex)
+                        updated.add(toIndex, moved)
+                        val newActiveIdx = updated.indexOfFirst { it.id == activeId }.coerceAtLeast(0)
+                        val nextManifest = manifest.copy(pages = updated, activePageIndex = newActiveIdx)
+                        manifest = nextManifest
+                        persistState(nextManifest)
+                    }
+                },
+                onAddBlankPage = { insertPagesAtPlacement(listOf(NotebookPage())) },
+                onImportPdf = { importPdfLauncher.launch(arrayOf("application/pdf")) },
+                onImportImages = { importImagesAsPagesLauncher.launch(arrayOf("image/*")) },
+                onDuplicatePage = { idx ->
+                    pushUndoSnapshot()
+                    val original = manifest.pages[idx]
+                    val copy = original.copy(id = java.util.UUID.randomUUID().toString())
+                    val updated = manifest.pages.toMutableList().apply { add(idx + 1, copy) }
+                    val nextManifest = manifest.copy(pages = updated, activePageIndex = idx + 1)
+                    manifest = nextManifest
+                    strokesByPage = strokesByPage + (copy.id to strokesByPage[original.id].orEmpty())
+                    overlaysByPage = overlaysByPage + (copy.id to (overlaysByPage[original.id] ?: PageOverlayData()))
+                    scope.launch {
+                        store.copyPageData(original.id, copy.id)
+                        store.saveManifest(nextManifest)
+                    }
+                },
+                onDeletePage = { idx ->
+                    if (manifest.pages.size <= 1) return@PageManagerOverlay
+                    pushUndoSnapshot()
+                    val removed = manifest.pages[idx]
+                    val updated = manifest.pages.toMutableList().apply { removeAt(idx) }
+                    val nextIdx = manifest.activePageIndex.coerceIn(0, updated.size - 1)
+                    val nextManifest = manifest.copy(pages = updated, activePageIndex = nextIdx)
+                    manifest = nextManifest
+                    strokesByPage = strokesByPage - removed.id
+                    overlaysByPage = overlaysByPage - removed.id
+                    scope.launch {
+                        store.deletePageData(removed.id)
+                        store.saveManifest(nextManifest)
+                    }
+                },
+                onRotatePage = { idx ->
+                    pushUndoSnapshot()
+                    val updated = manifest.pages.toMutableList()
+                    val page = updated[idx]
+                    updated[idx] = page.copy(rotationDegrees = (page.rotationDegrees + 90) % 360)
+                    val nextManifest = manifest.copy(pages = updated)
+                    manifest = nextManifest
+                    persistState(nextManifest)
+                },
+                onToggleBookmark = { idx ->
+                    pushUndoSnapshot()
+                    val updated = manifest.pages.toMutableList()
+                    val page = updated[idx]
+                    updated[idx] = page.copy(bookmarked = !page.bookmarked)
+                    val nextManifest = manifest.copy(pages = updated)
+                    manifest = nextManifest
+                    persistState(nextManifest)
+                },
+                onUndo = { performUndo() },
+                onRedo = { performRedo() },
+                onClose = { showPageManager = false },
+            )
+        }
+    }
+}
