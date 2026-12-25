@@ -119,8 +119,18 @@ object PdfExporter {
                     drawOverlayImage(canvas, store, img)
                 }
 
-                // 4. Finalized Jetpack Ink strokes + Chiseled Calligraphy Nib strokes
-                strokes.forEach { stroke ->
+                // 4. Continuous Uniform-Alpha Highlighters first (under ink, zero overlap build-up)
+                val (highlighterStrokes, inkStrokes) = strokes.partition { HighlighterLayerRenderer.isHighlighterStroke(it) }
+                if (highlighterStrokes.isNotEmpty()) {
+                    HighlighterLayerRenderer.drawHighlighterGroup(
+                        canvas = canvas,
+                        highlighterStrokes = highlighterStrokes,
+                        darkMode = false,
+                    )
+                }
+
+                // 4b. Finalized Jetpack Ink strokes + Chiseled Calligraphy Nib strokes on top
+                inkStrokes.forEach { stroke ->
                     canvas.save()
                     if (CalligraphyNibRenderer.isCalligraphyStroke(stroke)) {
                         CalligraphyNibRenderer.draw(canvas, stroke)

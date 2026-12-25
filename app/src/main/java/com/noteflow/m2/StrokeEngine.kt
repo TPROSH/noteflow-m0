@@ -5,6 +5,8 @@ import android.graphics.Path
 import android.graphics.Paint
 
 import android.graphics.Canvas
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -12,6 +14,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.ink.brush.Brush
+import androidx.ink.brush.StockBrushes
 import androidx.ink.brush.compose.createWithComposeColor
 import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.strokes.Stroke
@@ -837,5 +840,83 @@ object CalligraphyNibRenderer {
             )
         }
         return Stroke(brush = brush, inputs = batch)
+    }
+}
+
+
+/**
+ * Continuous Uniform-Alpha Highlighter Layer Renderer.
+ * Groups highlighter strokes by RGB color and draws them at 100% opaque inside an offscreen layer,
+ * then composites the layer once at a uniform translucent tint (~40% alpha, MULTIPLY on light paper).
+ * Result: overlapping highlighter passes NEVER build up dark blotches, and black ink stays crisp on top.
+ */
+object HighlighterLayerRenderer {
+    fun isHighlighterStroke(stroke: Stroke): Boolean =
+        stroke.brush.family == StockBrushes.highlighter()
+
+    fun drawHighlighterGroup(
+        canvas: Canvas,
+        highlighterStrokes: List<Stroke>,
+        darkMode: Boolean,
+    ) {
+        if (highlighterStrokes.isEmpty()) return
+        val byRgb = LinkedHashMap<Int, MutableList<Stroke>>()
+        for (st in highlighterStrokes) {
+            val rgb = android.graphics.Color.toArgb(st.brush.colorLong) and 0x00FFFFFF
+            byRgb.getOrPut(rgb) { mutableListOf() }.add(st)
+        }
+
+        val scratch = StrokeInput()
+        val strokePath = Path()
+
+        for ((rgb, group) in byRgb) {
+            val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                alpha = if (darkMode) 112 else 102
+                if (!darkMode) {
+                    xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY)
+                }
+            }
+            val saveCount = canvas.saveLayer(null as android.graphics.RectF?, layerPaint)
+            val solidColor = (0xFF shl 24) or rgb
+            val drawPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = solidColor
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+            }
+            val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = solidColor
+                style = Paint.Style.FILL
+            }
+
+            for (stroke in group) {
+                val inputs = stroke.inputs
+                val n = inputs.size
+                if (n == 0) continue
+                val width = stroke.brush.size.coerceIn(8f, 72f)
+                if (n == 1) {
+                    inputs.populate(0, scratch)
+                    canvas.drawCircle(scratch.x, scratch.y, width * 0.5f, dotPaint)
+                } else {
+                    strokePath.reset()
+                    inputs.populate(0, scratch)
+                    var prevX = scratch.x
+                    var prevY = scratch.y
+                    strokePath.moveTo(prevX, prevY)
+                    for (i in 1 until n) {
+                        inputs.populate(i, scratch)
+                        val midX = (prevX + scratch.x) * 0.5f
+                        val midY = (prevY + scratch.y) * 0.5f
+                        strokePath.quadTo(prevX, prevY, midX, midY)
+                        prevX = scratch.x
+                        prevY = scratch.y
+                    }
+                    strokePath.lineTo(prevX, prevY)
+                    drawPaint.strokeWidth = width
+                    canvas.drawPath(strokePath, drawPaint)
+                }
+            }
+            canvas.restoreToCount(saveCount)
+        }
     }
 }

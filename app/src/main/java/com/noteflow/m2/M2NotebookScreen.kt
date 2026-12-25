@@ -146,7 +146,9 @@ import androidx.ink.brush.StockBrushes
 import androidx.ink.brush.compose.createWithComposeColor
 import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
 import androidx.ink.strokes.Stroke
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -343,14 +345,13 @@ fun M2NotebookScreen(
         isInitialized = true
     }
 
-    // Automatic background Knowledge Graph & Search auto-indexer (debounced 2.5s after edits)
-    LaunchedEffect(lastDirtyMs, manifest.activePageIndex) {
-        if (lastDirtyMs <= 0L || !isInitialized) return@LaunchedEffect
-        kotlinx.coroutines.delay(2500L)
-        val page = manifest.pages.getOrNull(manifest.activePageIndex) ?: return@LaunchedEffect
-        val pageStrokes = strokesByPage[page.id].orEmpty()
-        val pageOv = overlaysByPage[page.id] ?: PageOverlayData()
-        if (pageStrokes.isEmpty() && pageOv.textItems.isEmpty() && pageOv.shapes.isEmpty()) return@LaunchedEffect
+    suspend fun indexSinglePageForGraph(
+        page: NotebookPage,
+        pageIndex: Int,
+        pageStrokes: List<Stroke>,
+        pageOv: PageOverlayData,
+    ): Boolean = withContext(Dispatchers.IO) {
+        if (pageStrokes.isEmpty() && pageOv.textItems.isEmpty() && pageOv.shapes.isEmpty()) return@withContext false
         runCatching {
             val existing = searchDb.getPage(page.id)
             val scan = ocrEngine.analyzePageInk(pageStrokes, pageOv.shapes)
@@ -366,12 +367,13 @@ fun M2NotebookScreen(
                 existing?.latexEquations?.takeIf { it.isNotBlank() },
                 scan.latexCandidate.takeIf { overlayLatex.isBlank() && existing?.latexEquations.isNullOrBlank() },
             ).distinct().joinToString("\n")
-            val tags = (existing?.tags.orEmpty() + OfflineOcrEngine.extractTags(mergedText)).distinct()
-            val links = (existing?.backlinks.orEmpty() + OfflineOcrEngine.extractBacklinks(mergedText)).distinct()
+            val tagSource = "${page.label}\n$mergedText"
+            val tags = (existing?.tags.orEmpty() + OfflineOcrEngine.extractTags(tagSource)).distinct()
+            val links = (existing?.backlinks.orEmpty() + OfflineOcrEngine.extractBacklinks(tagSource)).distinct()
             searchDb.upsertPage(
                 PageIndexRecord(
                     pageId = page.id,
-                    pageNumber = manifest.activePageIndex + 1,
+                    pageNumber = pageIndex + 1,
                     title = existing?.title?.ifBlank { page.label } ?: page.label,
                     recognizedText = mergedText,
                     latexEquations = mergedLatex,
@@ -380,6 +382,49 @@ fun M2NotebookScreen(
                     updatedAtMs = System.currentTimeMillis(),
                 ),
             )
+            true
+        }.getOrDefault(false)
+    }
+
+    // Automatic full-notebook background Knowledge Graph scan on launch
+    LaunchedEffect(isInitialized) {
+        if (!isInitialized) return@LaunchedEffect
+        var anyIndexed = false
+        val pagesSnapshot = manifest.pages
+        withContext(Dispatchers.IO) {
+            val existingIds = runCatching { searchDb.getAllPages().map { it.pageId }.toSet() }.getOrDefault(emptySet())
+            pagesSnapshot.forEachIndexed { idx, page ->
+                if (page.id !in existingIds) {
+                    val st = strokesByPage[page.id] ?: runCatching { store.loadPageStrokes(page.id) }.getOrDefault(emptyList())
+                    val ov = overlaysByPage[page.id] ?: runCatching { store.loadPageOverlays(page.id) }.getOrDefault(PageOverlayData())
+                    if (indexSinglePageForGraph(page, idx, st, ov)) {
+                        anyIndexed = true
+                    }
+                }
+            }
+        }
+        if (anyIndexed) graphRefreshNonce++
+    }
+
+    // Automatic debounced Knowledge Graph & Search auto-indexer (2.0s after edits)
+    LaunchedEffect(lastDirtyMs, manifest.activePageIndex) {
+        if (lastDirtyMs <= 0L || !isInitialized) return@LaunchedEffect
+        delay(2000L)
+        val page = manifest.pages.getOrNull(manifest.activePageIndex) ?: return@LaunchedEffect
+        val pageStrokes = strokesByPage[page.id].orEmpty()
+        val pageOv = overlaysByPage[page.id] ?: PageOverlayData()
+        if (indexSinglePageForGraph(page, manifest.activePageIndex, pageStrokes, pageOv)) {
+            graphRefreshNonce++
+        }
+    }
+
+    // Instant flush-index current page when opening Knowledge Graph
+    LaunchedEffect(showKnowledgeGraph) {
+        if (!showKnowledgeGraph || !isInitialized) return@LaunchedEffect
+        val page = manifest.pages.getOrNull(manifest.activePageIndex) ?: return@LaunchedEffect
+        val pageStrokes = strokesByPage[page.id].orEmpty()
+        val pageOv = overlaysByPage[page.id] ?: PageOverlayData()
+        if (indexSinglePageForGraph(page, manifest.activePageIndex, pageStrokes, pageOv)) {
             graphRefreshNonce++
         }
     }
@@ -454,6 +499,7 @@ fun M2NotebookScreen(
             PageOverlayData(
                 shapes = fg.shapes,
                 images = embeddedNow + fg.images.filterNot { it.isEmbeddedInBackground },
+                textItems = fg.textItems,
             )
         }
     }
@@ -802,7 +848,7 @@ fun M2NotebookScreen(
         if (activeTool == ActiveTool.HIGHLIGHTER) {
             Brush.createWithComposeColor(
                 family = StockBrushes.highlighter(),
-                color = Color(highlighterSettings.colorArgb).copy(alpha = 0.45f),
+                color = Color(highlighterSettings.colorArgb).copy(alpha = 0.38f),
                 size = highlighterSettings.thickness.coerceIn(10f, 64f),
                 epsilon = 0.25f,
             )
@@ -1519,7 +1565,17 @@ fun M2NotebookScreen(
                         // Layer 1: Dry finalized Jetpack Ink strokes + Vector Shapes + Smooth Laser + Lasso Path
                         Canvas(modifier = Modifier.fillMaxSize()) {
                             val nativeCanvas = drawContext.canvas.nativeCanvas
-                            strokesToDraw.forEach { stroke ->
+                            val (highlighterStrokes, inkStrokes) = strokesToDraw.partition {
+                                HighlighterLayerRenderer.isHighlighterStroke(it)
+                            }
+                            if (highlighterStrokes.isNotEmpty()) {
+                                HighlighterLayerRenderer.drawHighlighterGroup(
+                                    canvas = nativeCanvas,
+                                    highlighterStrokes = highlighterStrokes,
+                                    darkMode = manifest.darkMode,
+                                )
+                            }
+                            inkStrokes.forEach { stroke ->
                                 nativeCanvas.withSave {
                                     if (CalligraphyNibRenderer.isCalligraphyStroke(stroke)) {
                                         CalligraphyNibRenderer.draw(this, stroke)
@@ -1610,47 +1666,57 @@ fun M2NotebookScreen(
                                 )
                             }
 
-                                                        // Smooth Quadratic-Bezier Fading Laser Pen Trail
-                            if (laserPoints.size >= 2) {
+                            // NoteWise-Style Solid Continuous Glowing Laser Beam (single unbroken path per stroke)
+                            if (laserPoints.isNotEmpty()) {
                                 val grouped = laserPoints.groupBy { it.strokeId }
                                 grouped.values.forEach { pts ->
-                                    if (pts.size >= 2) {
-                                        for (i in 1 until pts.size) {
-                                            val pPrev = pts[i - 1]
-                                            val pCurr = pts[i]
-                                            val alpha = when {
-                                                isLaserPenDown || pCurr.fadeStartMs == Long.MAX_VALUE -> 1f
-                                                laserNowMs <= pCurr.fadeStartMs -> 1f
-                                                else -> (1f - (laserNowMs - pCurr.fadeStartMs) / 600f).coerceIn(0f, 1f)
-                                            }
-                                            if (alpha <= 0.01f) continue
+                                    if (pts.isEmpty()) return@forEach
+                                    val tail = pts.last()
+                                    val alpha = when {
+                                        isLaserPenDown || tail.fadeStartMs == Long.MAX_VALUE -> 1f
+                                        laserNowMs <= tail.fadeStartMs -> 1f
+                                        else -> (1f - (laserNowMs - tail.fadeStartMs) / 600f).coerceIn(0f, 1f)
+                                    }
+                                    if (alpha <= 0.01f) return@forEach
+                                    val baseColor = Color(tail.colorArgb)
+                                    val strokeW = tail.width.coerceAtLeast(4f)
 
-                                            val segPath = Path()
-                                            val mid0 = if (i >= 2) {
-                                                Offset((pts[i - 2].x + pPrev.x) / 2f, (pts[i - 2].y + pPrev.y) / 2f)
-                                            } else {
-                                                Offset(pPrev.x, pPrev.y)
+                                    if (pts.size == 1) {
+                                        val pt = Offset(pts[0].x, pts[0].y)
+                                        drawCircle(color = baseColor.copy(alpha = alpha * 0.28f), radius = strokeW * 1.45f, center = pt)
+                                        drawCircle(color = baseColor.copy(alpha = alpha * 0.85f), radius = strokeW * 0.72f, center = pt)
+                                        drawCircle(color = Color.White.copy(alpha = alpha * 0.96f), radius = strokeW * 0.34f, center = pt)
+                                    } else {
+                                        val beamPath = Path().apply {
+                                            moveTo(pts[0].x, pts[0].y)
+                                            for (i in 1 until pts.size) {
+                                                val prev = pts[i - 1]
+                                                val curr = pts[i]
+                                                val midX = (prev.x + curr.x) * 0.5f
+                                                val midY = (prev.y + curr.y) * 0.5f
+                                                quadraticTo(prev.x, prev.y, midX, midY)
                                             }
-                                            val mid1 = Offset((pPrev.x + pCurr.x) / 2f, (pPrev.y + pCurr.y) / 2f)
-                                            segPath.moveTo(mid0.x, mid0.y)
-                                            segPath.quadraticTo(pPrev.x, pPrev.y, mid1.x, mid1.y)
-
-                                            val baseColor = Color(pCurr.colorArgb)
-                                            drawPath(
-                                                path = segPath,
-                                                color = baseColor.copy(alpha = alpha * 0.32f),
-                                                style = ComposeStroke(width = pCurr.width * 2.5f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-                                            )
-                                            drawPath(
-                                                path = segPath,
-                                                color = baseColor.copy(alpha = alpha * 0.80f),
-                                                style = ComposeStroke(width = pCurr.width * 1.15f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-                                            )
-                                            drawPath(
-                                                path = segPath,
-                                                color = Color.White.copy(alpha = alpha * 0.90f),
-                                                style = ComposeStroke(width = pCurr.width * 0.48f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-                                            )
+                                            lineTo(tail.x, tail.y)
+                                        }
+                                        drawPath(
+                                            path = beamPath,
+                                            color = baseColor.copy(alpha = alpha * 0.26f),
+                                            style = ComposeStroke(width = strokeW * 2.8f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                                        )
+                                        drawPath(
+                                            path = beamPath,
+                                            color = baseColor.copy(alpha = alpha * 0.86f),
+                                            style = ComposeStroke(width = strokeW * 1.35f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                                        )
+                                        drawPath(
+                                            path = beamPath,
+                                            color = Color.White.copy(alpha = alpha * 0.95f),
+                                            style = ComposeStroke(width = strokeW * 0.52f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                                        )
+                                        if (isLaserPenDown && tail.strokeId == currentLaserStrokeId) {
+                                            val tip = Offset(tail.x, tail.y)
+                                            drawCircle(color = baseColor.copy(alpha = 0.35f), radius = strokeW * 1.6f, center = tip)
+                                            drawCircle(color = Color.White.copy(alpha = 0.98f), radius = strokeW * 0.55f, center = tip)
                                         }
                                     }
                                 }
@@ -1995,7 +2061,31 @@ fun M2NotebookScreen(
                                         .fillMaxSize()
                                         .pointerInput(activePage.id, activePageOverlays) {
                                             detectTapGestures(
+                                                onDoubleTap = { pt ->
+                                                    val hitText = activePageOverlays.textItems.lastOrNull { t ->
+                                                        val hw = (t.boxWidth.coerceAtLeast(120f) / 2f) + 20f
+                                                        val hh = (t.boxHeight.coerceAtLeast(56f) / 2f) + 20f
+                                                        abs(pt.x - t.centerX) <= hw && abs(pt.y - t.centerY) <= hh
+                                                    }
+                                                    if (hitText != null) {
+                                                        clearSelection()
+                                                        selectedTextId = hitText.id
+                                                        editingTextOverlay = hitText
+                                                        convertDialogMathMode = hitText.isMath
+                                                        showConvertDialog = true
+                                                    }
+                                                },
                                                 onTap = { pt ->
+                                                    val hitText = activePageOverlays.textItems.lastOrNull { t ->
+                                                        val hw = (t.boxWidth.coerceAtLeast(120f) / 2f) + 20f
+                                                        val hh = (t.boxHeight.coerceAtLeast(56f) / 2f) + 20f
+                                                        abs(pt.x - t.centerX) <= hw && abs(pt.y - t.centerY) <= hh
+                                                    }
+                                                    if (hitText != null) {
+                                                        clearSelection()
+                                                        selectedTextId = hitText.id
+                                                        return@detectTapGestures
+                                                    }
                                                     val hitImg = activePageOverlays.images.lastOrNull { img ->
                                                         abs(pt.x - img.centerX) <= img.width / 2f &&
                                                             abs(pt.y - img.centerY) <= img.height / 2f
@@ -2028,8 +2118,18 @@ fun M2NotebookScreen(
                                                     val poly = lassoPolygon
                                                     lassoPolygon = emptyList()
                                                     if (poly.size < 4) {
-                                                        // Treat tiny drag as a tap-to-select on image or shape
+                                                        // Treat tiny drag as a tap-to-select on text, image, or shape
                                                         poly.firstOrNull()?.let { pt ->
+                                                            val hitText = activePageOverlays.textItems.lastOrNull { t ->
+                                                                val hw = (t.boxWidth.coerceAtLeast(120f) / 2f) + 20f
+                                                                val hh = (t.boxHeight.coerceAtLeast(56f) / 2f) + 20f
+                                                                abs(pt.x - t.centerX) <= hw && abs(pt.y - t.centerY) <= hh
+                                                            }
+                                                            if (hitText != null) {
+                                                                clearSelection()
+                                                                selectedTextId = hitText.id
+                                                                return@detectDragGestures
+                                                            }
                                                             val hitImg = activePageOverlays.images.lastOrNull { img ->
                                                                 abs(pt.x - img.centerX) <= img.width / 2f &&
                                                                     abs(pt.y - img.centerY) <= img.height / 2f
@@ -2063,10 +2163,14 @@ fun M2NotebookScreen(
                                                     val hitImg = activePageOverlays.images.lastOrNull { img ->
                                                         LassoEngine.isPointInPolygon(Offset(img.centerX, img.centerY), poly)
                                                     }
+                                                    val hitText = activePageOverlays.textItems.lastOrNull { t ->
+                                                        LassoEngine.isPointInPolygon(Offset(t.centerX, t.centerY), poly)
+                                                    }
 
                                                     selectedStrokeIndices = hitStrokeIdxs
                                                     selectedShapeIds = hitShapes
                                                     selectedImageId = if (hitStrokeIdxs.isEmpty() && hitShapes.isEmpty()) hitImg?.id else null
+                                                    selectedTextId = if (hitStrokeIdxs.isEmpty() && hitShapes.isEmpty() && hitImg == null) hitText?.id else null
                                                 },
                                                 onDragCancel = { lassoPolygon = emptyList() },
                                                 onDrag = { change, _ ->
@@ -2079,38 +2183,7 @@ fun M2NotebookScreen(
                                     // Interactive Move / Resize Box for Selected Image (rendered globally below too)
                                     Unit
 
-                                    // Interactive Move / Edit Box for Selected Text/Math Overlay
-                                    activePageOverlays.textItems.firstOrNull { it.id == selectedTextId }?.let { selText ->
-                                        val leftPx = (selText.centerX - selText.boxWidth / 2f).roundToInt()
-                                        val topPx = (selText.centerY - selText.boxHeight / 2f).roundToInt()
-                                        val wDp = with(density) { selText.boxWidth.coerceAtLeast(120f).toDp() }
-                                        val hDp = with(density) { selText.boxHeight.coerceAtLeast(56f).toDp() }
-                                        Box(
-                                            modifier = Modifier
-                                                .offset { IntOffset(leftPx, topPx) }
-                                                .size(wDp, hDp)
-                                                .pointerInput(selText.id) {
-                                                    detectDragGestures(
-                                                        onDragStart = { pushUndoSnapshot() },
-                                                        onDrag = { change, dragAmount ->
-                                                            change.consume()
-                                                            updateActiveOverlays({ ov ->
-                                                                ov.copy(
-                                                                    textItems = ov.textItems.map { t ->
-                                                                        if (t.id == selText.id) {
-                                                                            t.copy(
-                                                                                centerX = t.centerX + dragAmount.x,
-                                                                                centerY = t.centerY + dragAmount.y,
-                                                                            )
-                                                                        } else t
-                                                                    },
-                                                                )
-                                                            })
-                                                        },
-                                                    )
-                                                },
-                                        )
-                                    }
+                                    // Selected Text/Math Move + Resize + Edit Box is rendered globally below
 
                                                                         // Interactive Move / Resize / Rotate Box for Lasso-Selected Strokes & Shapes
                                     selectionBounds?.let { bounds ->
@@ -2245,6 +2318,126 @@ fun M2NotebookScreen(
 
                             ActiveTool.HAND_LINK -> {
                                 // Handled by unified finger/tap navigation layer above
+                            }
+                        }
+
+                        // Global Selected Text/Math Overlay Move + Corner Resize + Double-Tap Edit + Tap-Outside Deselect
+                        activePageOverlays.textItems.firstOrNull { it.id == selectedTextId }?.let { selText ->
+                            val effW = selText.boxWidth.coerceAtLeast(140f)
+                            val effH = selText.boxHeight.coerceAtLeast(60f)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .zIndex(8f)
+                                    .pointerInput(selText.id, activePageOverlays.textItems) {
+                                        detectTapGestures(
+                                            onTap = { pt ->
+                                                val inside = abs(pt.x - selText.centerX) <= effW / 2f + 16f &&
+                                                    abs(pt.y - selText.centerY) <= effH / 2f + 16f
+                                                if (!inside) {
+                                                    val another = activePageOverlays.textItems.lastOrNull { other ->
+                                                        other.id != selText.id &&
+                                                            abs(pt.x - other.centerX) <= (other.boxWidth.coerceAtLeast(120f) / 2f) + 16f &&
+                                                            abs(pt.y - other.centerY) <= (other.boxHeight.coerceAtLeast(56f) / 2f) + 16f
+                                                    }
+                                                    selectedTextId = another?.id
+                                                }
+                                            },
+                                        )
+                                    },
+                            ) {
+                                val leftPx = (selText.centerX - effW / 2f).roundToInt()
+                                val topPx = (selText.centerY - effH / 2f).roundToInt()
+                                val wDp = with(density) { effW.toDp() }
+                                val hDp = with(density) { effH.toDp() }
+
+                                Box(
+                                    modifier = Modifier
+                                        .offset { IntOffset(leftPx, topPx) }
+                                        .size(width = wDp, height = hDp)
+                                        .border(2.dp, Color(0xFF00E5FF), RoundedCornerShape(6.dp))
+                                        .pointerInput(selText.id) {
+                                            detectTapGestures(
+                                                onDoubleTap = {
+                                                    val latest = latestOverlaysByPage[latestActivePage.id]
+                                                        ?.textItems?.firstOrNull { it.id == selText.id } ?: selText
+                                                    editingTextOverlay = latest
+                                                    convertDialogMathMode = latest.isMath
+                                                    showConvertDialog = true
+                                                },
+                                            )
+                                        }
+                                        .pointerInput(selText.id) {
+                                            detectDragGestures(
+                                                onDragStart = { pushUndoSnapshot() },
+                                                onDragEnd = {
+                                                    persistState(manifest, activePage.id, overlays = overlaysByPage[activePage.id])
+                                                },
+                                                onDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    updateActiveOverlays(
+                                                        transform = { ov ->
+                                                            ov.copy(
+                                                                textItems = ov.textItems.map { t ->
+                                                                    if (t.id == selText.id) {
+                                                                        t.copy(
+                                                                            centerX = t.centerX + dragAmount.x,
+                                                                            centerY = t.centerY + dragAmount.y,
+                                                                        )
+                                                                    } else t
+                                                                },
+                                                            )
+                                                        },
+                                                        recordUndo = false,
+                                                    )
+                                                },
+                                            )
+                                        },
+                                ) {
+                                    // Corner Resize Handle for Text/Math Overlay
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomEnd)
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF39FF14))
+                                            .border(2.dp, Color.Black, CircleShape)
+                                            .pointerInput(selText.id) {
+                                                detectDragGestures(
+                                                    onDragStart = { pushUndoSnapshot() },
+                                                    onDragEnd = {
+                                                        persistState(manifest, activePage.id, overlays = overlaysByPage[activePage.id])
+                                                    },
+                                                    onDrag = { change, dragAmount ->
+                                                        change.consume()
+                                                        updateActiveOverlays(
+                                                            transform = { ov ->
+                                                                ov.copy(
+                                                                    textItems = ov.textItems.map { t ->
+                                                                        if (t.id == selText.id) {
+                                                                            t.copy(
+                                                                                boxWidth = (t.boxWidth + dragAmount.x).coerceIn(140f, 1600f),
+                                                                                boxHeight = (t.boxHeight + dragAmount.y).coerceIn(60f, 1200f),
+                                                                            )
+                                                                        } else t
+                                                                    },
+                                                                )
+                                                            },
+                                                            recordUndo = false,
+                                                        )
+                                                    },
+                                                )
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            Icons.Default.OpenWith,
+                                            contentDescription = "Resize Text Box",
+                                            tint = Color.Black,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
 

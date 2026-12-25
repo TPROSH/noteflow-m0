@@ -579,11 +579,13 @@ fun LibraryHomeScreen(
                             TextButton(onClick = { showNewNotebookDialog = false }) { Text("Cancel") }
                             Spacer(Modifier.width(8.dp))
                             Button(
-                                enabled = title.isNotBlank(),
                                 onClick = {
                                     scope.launch {
+                                        val finalTitle = title.trim().ifBlank {
+                                            "Note ${libraryManifest.notebooks.size + 1}"
+                                        }
                                         val entry = LibraryNotebookEntry(
-                                            title = title.trim(),
+                                            title = finalTitle,
                                             folderId = currentFolderId,
                                             isPdfNotebook = false,
                                         )

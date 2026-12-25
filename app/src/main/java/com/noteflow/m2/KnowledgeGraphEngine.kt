@@ -63,7 +63,7 @@ object KnowledgeGraphEngine {
         val pageNodes = mutableListOf<Pair<Int, PageIndexRecord>>()
         manifest.pages.forEachIndexed { idx, page ->
             val rec = byPageId[page.id]
-            if (rec != null || page.id == activePage?.id) {
+            if (rec != null || page.id == activePage?.id || idx < 60) {
                 val effective = rec ?: PageIndexRecord(
                     pageId = page.id,
                     pageNumber = idx + 1,
@@ -142,12 +142,12 @@ object KnowledgeGraphEngine {
                 val idA = pageNodes[i].second.pageId
                 val idB = pageNodes[j].second.pageId
                 val sim = cosineSimilarity(vectors[idA].orEmpty(), vectors[idB].orEmpty())
-                if (sim >= 0.22f) {
+                if (sim >= 0.14f) {
                     edges += KnowledgeEdge(
                         fromId = "page:$idA",
                         toId = "page:$idB",
                         kind = GraphEdgeKind.SEMANTIC,
-                        weight = sim.coerceIn(0.22f, 1f),
+                        weight = sim.coerceIn(0.14f, 1f),
                     )
                 }
             }
