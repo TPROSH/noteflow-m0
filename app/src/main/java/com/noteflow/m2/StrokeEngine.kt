@@ -5,8 +5,6 @@ import android.graphics.Path
 import android.graphics.Paint
 
 import android.graphics.Canvas
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -908,11 +906,10 @@ object HighlighterLayerRenderer {
         val strokePath = Path()
 
         for ((rgb, group) in byRgb) {
+            // Standard SRC_OVER on saveLayer: keeps transparent pixels outside strokes 100% transparent
+            // (never blackens the white page!), while flattening overlapping strokes inside the layer to one uniform alpha.
             val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                alpha = if (darkMode) 132 else 102
-                xfermode = PorterDuffXfermode(
-                    if (darkMode) PorterDuff.Mode.SCREEN else PorterDuff.Mode.MULTIPLY,
-                )
+                alpha = if (darkMode) 118 else 102
             }
             val saveCount = canvas.saveLayer(null as android.graphics.RectF?, layerPaint)
             val solidColor = (0xFF shl 24) or rgb
