@@ -27,9 +27,20 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
-class NotebookStore(private val context: Context) {
+class NotebookStore(
+    private val context: Context,
+    val notebookId: String = DEFAULT_NOTEBOOK_ID,
+) {
 
-    private val rootDir = File(context.filesDir, "notebook_m2").apply { mkdirs() }
+    companion object {
+        const val DEFAULT_NOTEBOOK_ID = "default_notebook"
+    }
+
+    private val rootDir: File = if (notebookId == DEFAULT_NOTEBOOK_ID) {
+        File(context.filesDir, "notebook_m2").apply { mkdirs() }
+    } else {
+        File(File(context.filesDir, "student_notes_notebooks"), notebookId).apply { mkdirs() }
+    }
     val assetsDir: File get() = File(rootDir, "assets").apply { mkdirs() }
     private val strokesDir: File get() = File(rootDir, "strokes").apply { mkdirs() }
     private val overlaysDir: File get() = File(rootDir, "overlays").apply { mkdirs() }

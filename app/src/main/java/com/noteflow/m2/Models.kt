@@ -148,9 +148,25 @@ data class PageImageOverlay(
 )
 
 @Serializable
+data class PageTextOverlay(
+    val id: String = UUID.randomUUID().toString(),
+    val text: String,
+    val isMath: Boolean = false,
+    val latexSource: String = "",
+    val fontId: String = "hw_neat",
+    val centerX: Float,
+    val centerY: Float,
+    val fontSizePx: Float = 38f,
+    val colorIntArgb: Int = 0xFF39FF14.toInt(),
+    val boxWidth: Float = 420f,
+    val boxHeight: Float = 96f,
+)
+
+@Serializable
 data class PageOverlayData(
     val shapes: List<CanvasShape> = emptyList(),
     val images: List<PageImageOverlay> = emptyList(),
+    val textItems: List<PageTextOverlay> = emptyList(),
 )
 
 data class PdfGotoLink(

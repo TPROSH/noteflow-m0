@@ -28,14 +28,19 @@ data class SearchHit(
 )
 
 /**
- * 100% Offline SQLite FTS5 full-text search index & metadata database for Noteflow M4.
+ * 100% Offline SQLite FTS4 full-text search index & metadata database for Student Notes.
+ * Uses FTS4 (universal across all Android/MediaTek SQLite builds, avoiding FTS5 crashes)
+ * with automatic runCatching fallback to indexed LIKE queries on pages_meta.
  */
 class SearchIndexDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
     companion object {
-        private const val DB_NAME = "noteflow_index_m4.db"
-        private const val DB_VERSION = 1
+        private const val DB_NAME = "student_notes_index_v2.db"
+        private const val DB_VERSION = 2
     }
+
+    @Volatile
+    private var ftsAvailable: Boolean = true
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -52,86 +57,103 @@ class SearchIndexDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
             )
             """.trimIndent(),
         )
-        db.execSQL(
-            """
-            CREATE VIRTUAL TABLE IF NOT EXISTS pages_fts USING fts5(
-                page_id UNINDEXED,
-                title,
-                recognized_text,
-                latex_equations,
-                tags_csv
+        ftsAvailable = runCatching {
+            db.execSQL(
+                """
+                CREATE VIRTUAL TABLE IF NOT EXISTS pages_fts USING fts4(
+                    page_id,
+                    title,
+                    recognized_text,
+                    latex_equations,
+                    tags_csv
+                )
+                """.trimIndent(),
             )
-            """.trimIndent(),
-        )
+            true
+        }.getOrDefault(false)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        db.execSQL("DROP TABLE IF EXISTS pages_fts")
-        db.execSQL("DROP TABLE IF EXISTS pages_meta")
+        runCatching { db.execSQL("DROP TABLE IF EXISTS pages_fts") }
+        runCatching { db.execSQL("DROP TABLE IF EXISTS pages_meta") }
         onCreate(db)
     }
 
     suspend fun upsertPage(record: PageIndexRecord) = withContext(Dispatchers.IO) {
-        val db = writableDatabase
-        val tagsCsv = record.tags.map { it.trim().removePrefix("#") }.filter { it.isNotBlank() }.distinct().joinToString(",")
-        val linksCsv = record.backlinks.map { it.trim() }.filter { it.isNotBlank() }.distinct().joinToString(",")
+        runCatching {
+            val db = writableDatabase
+            val tagsCsv = record.tags.map { it.trim().removePrefix("#") }.filter { it.isNotBlank() }.distinct().joinToString(",")
+            val linksCsv = record.backlinks.map { it.trim() }.filter { it.isNotBlank() }.distinct().joinToString(",")
 
-        db.beginTransaction()
-        try {
-            val cv = ContentValues().apply {
-                put("page_id", record.pageId)
-                put("page_number", record.pageNumber)
-                put("title", record.title)
-                put("recognized_text", record.recognizedText)
-                put("latex_equations", record.latexEquations)
-                put("tags_csv", tagsCsv)
-                put("backlinks_csv", linksCsv)
-                put("updated_at_ms", record.updatedAtMs)
-            }
-            db.insertWithOnConflict("pages_meta", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            db.beginTransaction()
+            try {
+                val cv = ContentValues().apply {
+                    put("page_id", record.pageId)
+                    put("page_number", record.pageNumber)
+                    put("title", record.title)
+                    put("recognized_text", record.recognizedText)
+                    put("latex_equations", record.latexEquations)
+                    put("tags_csv", tagsCsv)
+                    put("backlinks_csv", linksCsv)
+                    put("updated_at_ms", record.updatedAtMs)
+                }
+                db.insertWithOnConflict("pages_meta", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
 
-            db.delete("pages_fts", "page_id = ?", arrayOf(record.pageId))
-            val ftsCv = ContentValues().apply {
-                put("page_id", record.pageId)
-                put("title", record.title)
-                put("recognized_text", record.recognizedText)
-                put("latex_equations", record.latexEquations)
-                put("tags_csv", tagsCsv.replace(",", " "))
+                if (ftsAvailable) {
+                    runCatching {
+                        db.delete("pages_fts", "page_id = ?", arrayOf(record.pageId))
+                        val ftsCv = ContentValues().apply {
+                            put("page_id", record.pageId)
+                            put("title", record.title)
+                            put("recognized_text", record.recognizedText)
+                            put("latex_equations", record.latexEquations)
+                            put("tags_csv", tagsCsv.replace(",", " "))
+                        }
+                        db.insert("pages_fts", null, ftsCv)
+                    }
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
             }
-            db.insert("pages_fts", null, ftsCv)
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
         }
     }
 
     suspend fun getPage(pageId: String): PageIndexRecord? = withContext(Dispatchers.IO) {
-        readableDatabase.rawQuery(
-            "SELECT page_id, page_number, title, recognized_text, latex_equations, tags_csv, backlinks_csv, updated_at_ms FROM pages_meta WHERE page_id = ?",
-            arrayOf(pageId),
-        ).use { c ->
-            if (!c.moveToFirst()) return@withContext null
-            cursorToRecord(c)
-        }
+        runCatching {
+            readableDatabase.rawQuery(
+                "SELECT page_id, page_number, title, recognized_text, latex_equations, tags_csv, backlinks_csv, updated_at_ms FROM pages_meta WHERE page_id = ?",
+                arrayOf(pageId),
+            ).use { c ->
+                if (!c.moveToFirst()) return@runCatching null
+                cursorToRecord(c)
+            }
+        }.getOrNull()
     }
 
     suspend fun getAllPages(): List<PageIndexRecord> = withContext(Dispatchers.IO) {
-        val out = mutableListOf<PageIndexRecord>()
-        readableDatabase.rawQuery(
-            "SELECT page_id, page_number, title, recognized_text, latex_equations, tags_csv, backlinks_csv, updated_at_ms FROM pages_meta ORDER BY page_number ASC",
-            null,
-        ).use { c ->
-            while (c.moveToNext()) {
-                out += cursorToRecord(c)
+        runCatching {
+            val out = mutableListOf<PageIndexRecord>()
+            readableDatabase.rawQuery(
+                "SELECT page_id, page_number, title, recognized_text, latex_equations, tags_csv, backlinks_csv, updated_at_ms FROM pages_meta ORDER BY page_number ASC",
+                null,
+            ).use { c ->
+                while (c.moveToNext()) {
+                    out += cursorToRecord(c)
+                }
             }
-        }
-        out
+            out
+        }.getOrDefault(emptyList())
     }
 
     suspend fun deletePage(pageId: String) = withContext(Dispatchers.IO) {
-        val db = writableDatabase
-        db.delete("pages_meta", "page_id = ?", arrayOf(pageId))
-        db.delete("pages_fts", "page_id = ?", arrayOf(pageId))
+        runCatching {
+            val db = writableDatabase
+            db.delete("pages_meta", "page_id = ?", arrayOf(pageId))
+            if (ftsAvailable) {
+                runCatching { db.delete("pages_fts", "page_id = ?", arrayOf(pageId)) }
+            }
+        }
     }
 
     suspend fun search(rawQuery: String): List<SearchHit> = withContext(Dispatchers.IO) {
@@ -155,63 +177,72 @@ class SearchIndexDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
             .map { it.replace(Regex("[^a-zA-Z0-9_]"), "") }
             .filter { it.isNotBlank() }
 
-        if (tokens.isEmpty()) return@withContext emptyList()
-        val ftsQuery = tokens.joinToString(" ") { "\"$it\"*" }
-
         val results = mutableListOf<SearchHit>()
-        runCatching {
-            readableDatabase.rawQuery(
-                """
-                SELECT m.page_id, m.page_number, m.title,
-                       snippet(pages_fts, 2, '[', ']', '...', 14) AS snip,
-                       m.recognized_text, m.latex_equations, m.tags_csv
-                FROM pages_fts
-                JOIN pages_meta m ON m.page_id = pages_fts.page_id
-                WHERE pages_fts MATCH ?
-                ORDER BY bm25(pages_fts)
-                LIMIT 50
-                """.trimIndent(),
-                arrayOf(ftsQuery),
-            ).use { c ->
-                while (c.moveToNext()) {
-                    val snip = c.getString(3).orEmpty().ifBlank { c.getString(4).orEmpty().take(120) }
-                    val tags = c.getString(6).orEmpty().split(",").filter { it.isNotBlank() }
-                    results += SearchHit(
-                        pageId = c.getString(0),
-                        pageNumber = c.getInt(1),
-                        title = c.getString(2),
-                        snippet = snip,
-                        latexEquations = c.getString(5).orEmpty(),
-                        tags = tags,
-                    )
+        val ftsMatched = if (ftsAvailable && tokens.isNotEmpty()) {
+            val ftsQuery = tokens.joinToString(" ") { "$it*" }
+            runCatching {
+                readableDatabase.rawQuery(
+                    """
+                    SELECT m.page_id, m.page_number, m.title,
+                           m.recognized_text, m.latex_equations, m.tags_csv
+                    FROM pages_fts
+                    JOIN pages_meta m ON m.page_id = pages_fts.page_id
+                    WHERE pages_fts MATCH ?
+                    ORDER BY m.page_number ASC
+                    LIMIT 50
+                    """.trimIndent(),
+                    arrayOf(ftsQuery),
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val recText = c.getString(3).orEmpty()
+                        val latex = c.getString(4).orEmpty()
+                        val tags = c.getString(5).orEmpty().split(",").filter { it.isNotBlank() }
+                        results += SearchHit(
+                            pageId = c.getString(0),
+                            pageNumber = c.getInt(1),
+                            title = c.getString(2),
+                            snippet = recText.take(120).ifBlank { latex.take(120) },
+                            latexEquations = latex,
+                            tags = tags,
+                        )
+                    }
                 }
-            }
-        }.onFailure {
-            val likeArg = "%$cleaned%"
-            readableDatabase.rawQuery(
-                """
-                SELECT page_id, page_number, title, recognized_text, latex_equations, tags_csv
-                FROM pages_meta
-                WHERE title LIKE ? OR recognized_text LIKE ? OR latex_equations LIKE ? OR tags_csv LIKE ?
-                ORDER BY page_number ASC
-                LIMIT 50
-                """.trimIndent(),
-                arrayOf(likeArg, likeArg, likeArg, likeArg),
-            ).use { c ->
-                while (c.moveToNext()) {
-                    val tags = c.getString(5).orEmpty().split(",").filter { it.isNotBlank() }
-                    results += SearchHit(
-                        pageId = c.getString(0),
-                        pageNumber = c.getInt(1),
-                        title = c.getString(2),
-                        snippet = c.getString(3).orEmpty().take(120),
-                        latexEquations = c.getString(4).orEmpty(),
-                        tags = tags,
-                    )
+                results.isNotEmpty()
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+
+        if (!ftsMatched) {
+            runCatching {
+                val likeArg = "%$cleaned%"
+                readableDatabase.rawQuery(
+                    """
+                    SELECT page_id, page_number, title, recognized_text, latex_equations, tags_csv
+                    FROM pages_meta
+                    WHERE title LIKE ? OR recognized_text LIKE ? OR latex_equations LIKE ? OR tags_csv LIKE ?
+                    ORDER BY page_number ASC
+                    LIMIT 50
+                    """.trimIndent(),
+                    arrayOf(likeArg, likeArg, likeArg, likeArg),
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val recText = c.getString(3).orEmpty()
+                        val latex = c.getString(4).orEmpty()
+                        val tags = c.getString(5).orEmpty().split(",").filter { it.isNotBlank() }
+                        results += SearchHit(
+                            pageId = c.getString(0),
+                            pageNumber = c.getInt(1),
+                            title = c.getString(2),
+                            snippet = recText.take(120).ifBlank { latex.take(120) },
+                            latexEquations = latex,
+                            tags = tags,
+                        )
+                    }
                 }
             }
         }
-        results
+        results.distinctBy { it.pageId }
     }
 
     private fun cursorToRecord(c: android.database.Cursor): PageIndexRecord {

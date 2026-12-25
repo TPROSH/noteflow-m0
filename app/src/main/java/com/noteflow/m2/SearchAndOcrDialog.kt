@@ -80,7 +80,7 @@ fun SearchAndOcrDialog(
     val clipboard = LocalClipboardManager.current
 
     LaunchedEffect(activePage.id) {
-        val existing = searchDb.getPage(activePage.id)
+        val existing = runCatching { searchDb.getPage(activePage.id) }.getOrNull()
         if (existing != null) {
             pageTitle = existing.title
             recognizedText = existing.recognizedText
@@ -96,7 +96,7 @@ fun SearchAndOcrDialog(
 
     LaunchedEffect(searchQuery, selectedTab) {
         if (selectedTab == 0) {
-            searchHits = searchDb.search(searchQuery)
+            searchHits = runCatching { searchDb.search(searchQuery) }.getOrDefault(emptyList())
         }
     }
 
@@ -118,7 +118,7 @@ fun SearchAndOcrDialog(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text("FTS5 Search") },
+                        label = { Text("Search") },
                     )
                     FilterChip(
                         selected = selectedTab == 1,
@@ -136,7 +136,7 @@ fun SearchAndOcrDialog(
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        label = { Text("Search handwriting, LaTeX, or #tags (offline FTS5)") },
+                        label = { Text("Search handwriting, LaTeX, or #tags (offline)") },
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),

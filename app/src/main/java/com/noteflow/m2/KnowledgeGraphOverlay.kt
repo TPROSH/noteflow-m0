@@ -67,8 +67,8 @@ fun KnowledgeGraphOverlay(
     var canvasSize by remember { mutableStateOf(IntSize(1000, 700)) }
 
     LaunchedEffect(visible, refreshNonce, manifest.pages.size) {
-        val records = searchDb.getAllPages()
-        graph = KnowledgeGraphEngine.buildGraph(manifest, records)
+        val records = runCatching { searchDb.getAllPages() }.getOrDefault(emptyList())
+        graph = runCatching { KnowledgeGraphEngine.buildGraph(manifest, records) }.getOrDefault(KnowledgeGraphData(emptyList(), emptyList()))
     }
 
     val filteredEdges = remember(graph, filterMode) {
@@ -97,7 +97,7 @@ fun KnowledgeGraphOverlay(
             ) {
                 Icon(Icons.Default.Hub, contentDescription = null, tint = Color(0xFF39FF14))
                 Text(
-                    text = "Offline Knowledge Graph (M5)",
+                    text = "Offline Knowledge Graph",
                     style = MaterialTheme.typography.titleMedium,
                     color = Color.White,
                 )

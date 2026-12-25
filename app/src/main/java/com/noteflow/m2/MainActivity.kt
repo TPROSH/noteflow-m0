@@ -5,19 +5,25 @@ import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.MotionEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
     private var stylusOnlyMode by mutableStateOf(true)
     private var canvasTopY by mutableFloatStateOf(0f)
-    private var isOverlayOpen by mutableStateOf(false)
+    private var isOverlayOpen by mutableStateOf(true)
     private var isFrameLocked by mutableStateOf(false)
     private var activeTool by mutableStateOf(ActiveTool.PEN)
     private var cycleToolSignal by mutableIntStateOf(0)
@@ -29,22 +35,82 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            M2NotebookScreen(
-                stylusOnlyMode = stylusOnlyMode,
-                cycleToolSignal = cycleToolSignal,
-                onStylusOnlyToggle = { stylusOnlyMode = it },
-                onCanvasTopYChanged = { canvasTopY = it },
-                onOverlayOpenChanged = { isOverlayOpen = it },
-                onFrameLockedChanged = { isFrameLocked = it },
-                onActiveToolChanged = { activeTool = it },
-            )
+            val libraryStore = remember { LibraryStore(this@MainActivity) }
+            val scope = rememberCoroutineScope()
+            var libraryManifest by remember { mutableStateOf(LibraryManifest()) }
+            var activeNotebookId by remember { mutableStateOf<String?>(null) }
+
+            LaunchedEffect(Unit) {
+                libraryManifest = libraryStore.loadLibrary()
+            }
+
+            val openEntry = remember(libraryManifest, activeNotebookId) {
+                libraryManifest.notebooks.firstOrNull { it.id == activeNotebookId }
+            }
+
+            LaunchedEffect(openEntry?.id) {
+                if (openEntry == null) {
+                    isOverlayOpen = true
+                }
+            }
+
+            if (openEntry == null) {
+                LibraryHomeScreen(
+                    libraryManifest = libraryManifest,
+                    libraryStore = libraryStore,
+                    onLibraryChanged = { libraryManifest = it },
+                    onOpenNotebook = { entry ->
+                        activeNotebookId = entry.id
+                    },
+                )
+            } else {
+                val folderPath = remember(libraryManifest, openEntry.folderId) {
+                    libraryStore.folderPathSegments(libraryManifest, openEntry.folderId)
+                }
+                BackHandler {
+                    activeNotebookId = null
+                }
+                key(openEntry.id) {
+                    M2NotebookScreen(
+                        notebookId = openEntry.id,
+                        notebookTitle = openEntry.title,
+                        folderPathSegments = folderPath,
+                        onBackToLibrary = { activeNotebookId = null },
+                        onNotebookModified = {
+                            scope.launch {
+                                val next = libraryManifest.copy(
+                                    notebooks = libraryManifest.notebooks.map {
+                                        if (it.id == openEntry.id) it.copy(updatedAtMs = System.currentTimeMillis()) else it
+                                    },
+                                )
+                                libraryManifest = next
+                                libraryStore.saveLibrary(next)
+                            }
+                        },
+                        onNotebookSynced = {
+                            scope.launch {
+                                val next = libraryManifest.copy(
+                                    notebooks = libraryManifest.notebooks.map {
+                                        if (it.id == openEntry.id) it.copy(lastSyncedAtMs = System.currentTimeMillis()) else it
+                                    },
+                                )
+                                libraryManifest = next
+                                libraryStore.saveLibrary(next)
+                            }
+                        },
+                        stylusOnlyMode = stylusOnlyMode,
+                        cycleToolSignal = cycleToolSignal,
+                        onStylusOnlyToggle = { stylusOnlyMode = it },
+                        onCanvasTopYChanged = { canvasTopY = it },
+                        onOverlayOpenChanged = { isOverlayOpen = it },
+                        onFrameLockedChanged = { isFrameLocked = it },
+                        onActiveToolChanged = { activeTool = it },
+                    )
+                }
+            }
         }
     }
 
-    /**
-     * Also lets the Moto Pen Pro barrel button (KEYCODE_STYLUS_BUTTON_PRIMARY / TAIL)
-     * cycle through the top-bar tools cleanly.
-     */
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (keyCode == KeyEvent.KEYCODE_STYLUS_BUTTON_PRIMARY ||
             keyCode == KeyEvent.KEYCODE_STYLUS_BUTTON_SECONDARY ||

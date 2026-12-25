@@ -1,4 +1,4 @@
-name: Build Noteflow M5 Debug APK
+name: Build Student Notes Debug APK
 
 on:
   push:
@@ -30,12 +30,12 @@ jobs:
         run: |
           SHA1=$(keytool -list -v -keystore app/noteflow-debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -m1 "SHA1:" | awk '{print $2}')
           echo "Permanent SHA-1: $SHA1"
-          echo "### Noteflow Permanent Android OAuth SHA-1" >> $GITHUB_STEP_SUMMARY
+          echo "### Student Notes Permanent Android OAuth SHA-1" >> $GITHUB_STEP_SUMMARY
           echo "\`$SHA1\`" >> $GITHUB_STEP_SUMMARY
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: NoteflowM5-debug-apk
+          name: Student-Notes-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30

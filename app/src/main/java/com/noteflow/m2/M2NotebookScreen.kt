@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Functions
+import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.activity.result.IntentSenderRequest
 import android.app.Activity
@@ -50,6 +51,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AddPhotoAlternate
@@ -157,6 +159,12 @@ private data class ForegroundHistorySnapshot(
 
 @Composable
 fun M2NotebookScreen(
+    notebookId: String = NotebookStore.DEFAULT_NOTEBOOK_ID,
+    notebookTitle: String = "My Notebook",
+    folderPathSegments: List<String> = emptyList(),
+    onBackToLibrary: () -> Unit = {},
+    onNotebookModified: () -> Unit = {},
+    onNotebookSynced: () -> Unit = {},
     stylusOnlyMode: Boolean,
     cycleToolSignal: Int,
     onStylusOnlyToggle: (Boolean) -> Unit,
@@ -171,7 +179,7 @@ fun M2NotebookScreen(
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
 
-    val store = remember { NotebookStore(context) }
+    val store = remember(notebookId) { NotebookStore(context, notebookId) }
     val importer = remember { ImportConverter(context, store) }
     val bitmapCache = remember { PageBitmapCache(store) }
 
@@ -241,6 +249,11 @@ fun M2NotebookScreen(
     var selectedShapeIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedImageId by remember { mutableStateOf<String?>(null) }
     var croppingImage by remember { mutableStateOf<PageImageOverlay?>(null) }
+    var selectedTextId by remember { mutableStateOf<String?>(null) }
+    var showConvertDialog by remember { mutableStateOf(false) }
+    var convertDialogMathMode by remember { mutableStateOf(false) }
+    var editingTextOverlay by remember { mutableStateOf<PageTextOverlay?>(null) }
+    var lastChosenFontId by remember { mutableStateOf("hw_neat") }
 
     // Zoom, Pan & Frame Lock
     var targetScale by remember { mutableFloatStateOf(1f) }
@@ -269,6 +282,7 @@ fun M2NotebookScreen(
         selectedStrokeIndices = emptySet()
         selectedShapeIds = emptySet()
         selectedImageId = null
+        selectedTextId = null
     }
 
     fun cycleToNextTool() {
@@ -592,8 +606,8 @@ fun M2NotebookScreen(
                         manifest = restored
                         "Restored notebook from Drive/Noteflow/Notebooks"
                     }
-                    "sync_only" -> driveSyncManager.syncNotebookAndPdfToDrive(token, manifest, store, bitmapCache, alsoExportPdf = false)
-                    else -> driveSyncManager.syncNotebookAndPdfToDrive(token, manifest, store, bitmapCache, alsoExportPdf = true)
+                    "sync_only" -> driveSyncManager.syncNotebookAndPdfToDrive(token, manifest, store, bitmapCache, alsoExportPdf = false, folderPathSegments = folderPathSegments, notebookTitleOverride = notebookTitle).also { onNotebookSynced() }
+                    else -> driveSyncManager.syncNotebookAndPdfToDrive(token, manifest, store, bitmapCache, alsoExportPdf = true, folderPathSegments = folderPathSegments, notebookTitleOverride = notebookTitle).also { onNotebookSynced() }
                 }
             }.onSuccess { msg ->
                 driveSyncState = driveSyncState.copy(
@@ -821,7 +835,19 @@ fun M2NotebookScreen(
             return
         }
 
-        // 2. Check snapped shapes
+        // 1b. Check converted Text / Math overlays
+        val hitText = activePageOverlays.textItems.lastOrNull { t ->
+            abs(pagePt.x - t.centerX) <= (t.boxWidth / 2f).coerceAtLeast(80f) &&
+                abs(pagePt.y - t.centerY) <= (t.boxHeight / 2f).coerceAtLeast(48f)
+        }
+        if (hitText != null) {
+            clearSelection()
+            selectedTextId = hitText.id
+            activeTool = ActiveTool.LASSO
+            return
+        }
+
+                // 2. Check snapped shapes
         val hitShape = activePageOverlays.shapes.lastOrNull { sh ->
             StrokeEraser.hitsShape(sh, pagePt.x, pagePt.y, radiusPx = 30f) ||
                 (abs(pagePt.x - sh.centerX) <= sh.width / 2f && abs(pagePt.y - sh.centerY) <= sh.height / 2f)
@@ -908,6 +934,9 @@ fun M2NotebookScreen(
                             .horizontalScroll(rememberScrollState())
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                     ) {
+                        IconButton(onClick = onBackToLibrary) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Library")
+                        }
                         IconButton(onClick = { showPageManager = true }) {
                             Icon(Icons.Default.GridView, contentDescription = "Page Manager")
                         }
@@ -1482,7 +1511,21 @@ fun M2NotebookScreen(
                                 }
                             }
 
-                            // Smooth Quadratic-Bezier Fading Laser Pen Trail
+                            // Converted Text & Math Overlays (20 Offline Fonts)
+                            activePageOverlays.textItems.forEach { textItem ->
+                                val adaptedArgb = SmartColorInverter.adaptInkColorForTheme(
+                                    textItem.colorIntArgb,
+                                    manifest.darkMode,
+                                )
+                                FontCatalog.drawTextOverlay(
+                                    canvas = drawContext.canvas.nativeCanvas,
+                                    item = textItem,
+                                    colorArgb = adaptedArgb,
+                                    isSelected = selectedTextId == textItem.id,
+                                )
+                            }
+
+                                                        // Smooth Quadratic-Bezier Fading Laser Pen Trail
                             if (laserPoints.size >= 2) {
                                 val grouped = laserPoints.groupBy { it.strokeId }
                                 grouped.values.forEach { pts ->
@@ -1951,7 +1994,40 @@ fun M2NotebookScreen(
                                     // Interactive Move / Resize Box for Selected Image (rendered globally below too)
                                     Unit
 
-                                    // Interactive Move / Resize / Rotate Box for Lasso-Selected Strokes & Shapes
+                                    // Interactive Move / Edit Box for Selected Text/Math Overlay
+                                    activePageOverlays.textItems.firstOrNull { it.id == selectedTextId }?.let { selText ->
+                                        val leftPx = (selText.centerX - selText.boxWidth / 2f).roundToInt()
+                                        val topPx = (selText.centerY - selText.boxHeight / 2f).roundToInt()
+                                        val wDp = with(density) { selText.boxWidth.coerceAtLeast(120f).toDp() }
+                                        val hDp = with(density) { selText.boxHeight.coerceAtLeast(56f).toDp() }
+                                        Box(
+                                            modifier = Modifier
+                                                .offset { IntOffset(leftPx, topPx) }
+                                                .size(wDp, hDp)
+                                                .pointerInput(selText.id) {
+                                                    detectDragGestures(
+                                                        onDragStart = { pushUndoSnapshot() },
+                                                        onDrag = { change, dragAmount ->
+                                                            change.consume()
+                                                            updateActiveOverlays({ ov ->
+                                                                ov.copy(
+                                                                    textItems = ov.textItems.map { t ->
+                                                                        if (t.id == selText.id) {
+                                                                            t.copy(
+                                                                                centerX = t.centerX + dragAmount.x,
+                                                                                centerY = t.centerY + dragAmount.y,
+                                                                            )
+                                                                        } else t
+                                                                    },
+                                                                )
+                                                            })
+                                                        },
+                                                    )
+                                                },
+                                        )
+                                    }
+
+                                                                        // Interactive Move / Resize / Rotate Box for Lasso-Selected Strokes & Shapes
                                     selectionBounds?.let { bounds ->
                                         val leftPx = bounds.left.roundToInt()
                                         val topPx = bounds.top.roundToInt()
@@ -2253,8 +2329,8 @@ fun M2NotebookScreen(
                 }
             }
 
-            // Floating Action Bar for Selected Strokes / Shapes (Recolor / Thickness / Cut / Paste / Duplicate / Delete)
-            if (selectedStrokeIndices.isNotEmpty() || selectedShapeIds.isNotEmpty() || (activeTool == ActiveTool.LASSO && selectionClipboard.isNotEmpty)) {
+            // Floating Action Bar for Select Mode (To Text / To Math / 20 Fonts / Color / Thickness / Cut / Paste / Duplicate / Delete)
+            if (activeTool == ActiveTool.LASSO || selectedStrokeIndices.isNotEmpty() || selectedShapeIds.isNotEmpty() || selectedTextId != null) {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     tonalElevation = 8.dp,
@@ -2272,6 +2348,43 @@ fun M2NotebookScreen(
                             .padding(horizontal = 10.dp, vertical = 4.dp),
                     ) {
                         val hasSelection = selectedStrokeIndices.isNotEmpty() || selectedShapeIds.isNotEmpty()
+                        val activeSelectedText = activePageOverlays.textItems.firstOrNull { it.id == selectedTextId }
+
+                        // Two dedicated conversion buttons right in the Select bottom bar: To Text & To Math
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                editingTextOverlay = activeSelectedText
+                                convertDialogMathMode = false
+                                showConvertDialog = true
+                            },
+                            leadingIcon = { Icon(Icons.Default.TextFields, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text(if (activeSelectedText != null) "Edit Text" else "To Text") },
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                editingTextOverlay = activeSelectedText
+                                convertDialogMathMode = true
+                                showConvertDialog = true
+                            },
+                            leadingIcon = { Icon(Icons.Default.Functions, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            label = { Text(if (activeSelectedText != null) "Edit Math" else "To Math") },
+                        )
+                        if (activeSelectedText != null) {
+                            IconButton(
+                                onClick = {
+                                    pushUndoSnapshot()
+                                    updateActiveOverlays({ ov ->
+                                        ov.copy(textItems = ov.textItems.filterNot { it.id == activeSelectedText.id })
+                                    })
+                                    selectedTextId = null
+                                },
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete Text", tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+
                         if (hasSelection) {
                             Text(
                                 text = "${selectedStrokeIndices.size + selectedShapeIds.size}",
@@ -2507,7 +2620,125 @@ fun M2NotebookScreen(
                 )
             }
 
-            if (showSearchOcrDialog) {
+            if (showConvertDialog) {
+                val selectedStrokes = activePageStrokes.filterIndexed { idx, _ -> idx in selectedStrokeIndices }
+                val selectedShapes = activePageOverlays.shapes.filter { it.id in selectedShapeIds }
+                val scanHint = remember(selectedStrokes, selectedShapes, editingTextOverlay) {
+                    if (editingTextOverlay != null) {
+                        "Editing placed ${if (editingTextOverlay!!.isMath) "Math" else "Text"} box • Choose any of 20 offline fonts"
+                    } else if (selectedStrokes.isNotEmpty()) {
+                        val scan = ocrEngine.analyzePageInk(selectedStrokes, selectedShapes)
+                        scan.summaryText
+                    } else {
+                        "Tip: Circle handwriting with Select first, or type directly to place formatted English/Math/ASCII/$ text."
+                    }
+                }
+                val prefillText = remember(editingTextOverlay, selectedStrokes, convertDialogMathMode) {
+                    editingTextOverlay?.let {
+                        if (it.isMath && it.latexSource.isNotBlank()) it.latexSource else it.text
+                    } ?: run {
+                        if (selectedStrokes.isNotEmpty()) {
+                            val scan = ocrEngine.analyzePageInk(selectedStrokes, selectedShapes)
+                            if (convertDialogMathMode) scan.latexCandidate else ""
+                        } else {
+                            ""
+                        }
+                    }
+                }
+                ConvertSelectionDialog(
+                    initialModeMath = editingTextOverlay?.isMath ?: convertDialogMathMode,
+                    initialText = prefillText,
+                    initialFontId = editingTextOverlay?.fontId ?: lastChosenFontId,
+                    initialColorArgb = editingTextOverlay?.colorIntArgb ?: penSettings.colorArgb,
+                    initialFontSizePx = editingTextOverlay?.fontSizePx ?: 42f,
+                    hasSelectedStrokes = selectedStrokeIndices.isNotEmpty() && editingTextOverlay == null,
+                    strokeSummaryHint = scanHint,
+                    onConfirm = { displayText, isMath, latexSource, fontId, fontSizePx, colorArgb, replaceSelected ->
+                        pushUndoSnapshot()
+                        lastChosenFontId = fontId
+                        val pid = activePage.id
+                        val existingEdit = editingTextOverlay
+                        val cx = existingEdit?.centerX ?: selectionBounds?.center?.x ?: (canvasSize.width / 2f).coerceAtLeast(300f)
+                        val cy = existingEdit?.centerY ?: selectionBounds?.center?.y ?: (canvasSize.height / 2f).coerceAtLeast(300f)
+                        val bw = existingEdit?.boxWidth ?: selectionBounds?.width?.coerceIn(220f, 900f) ?: 460f
+                        val bh = existingEdit?.boxHeight ?: selectionBounds?.height?.coerceIn(72f, 420f) ?: 100f
+
+                        val newOverlay = PageTextOverlay(
+                            id = existingEdit?.id ?: java.util.UUID.randomUUID().toString(),
+                            text = displayText,
+                            isMath = isMath,
+                            latexSource = latexSource,
+                            fontId = fontId,
+                            centerX = cx,
+                            centerY = cy,
+                            fontSizePx = fontSizePx,
+                            colorIntArgb = colorArgb,
+                            boxWidth = bw,
+                            boxHeight = bh,
+                        )
+
+                        val curOv = overlaysByPage[pid] ?: PageOverlayData()
+                        val nextTextItems = if (existingEdit != null) {
+                            curOv.textItems.map { if (it.id == existingEdit.id) newOverlay else it }
+                        } else {
+                            curOv.textItems + newOverlay
+                        }
+                        val nextOv = curOv.copy(textItems = nextTextItems)
+                        val nextStrokes = if (replaceSelected) {
+                            strokesByPage[pid].orEmpty().filterIndexed { idx, _ -> idx !in selectedStrokeIndices }
+                        } else {
+                            strokesByPage[pid].orEmpty()
+                        }
+
+                        strokesByPage = strokesByPage + (pid to nextStrokes)
+                        overlaysByPage = overlaysByPage + (pid to nextOv)
+                        persistState(manifest, pid, strokes = nextStrokes, overlays = nextOv)
+                        clearSelection()
+                        selectedTextId = newOverlay.id
+                        showConvertDialog = false
+                        editingTextOverlay = null
+
+                        // Auto-index into offline SearchIndexDb & Knowledge Graph!
+                        scope.launch {
+                            runCatching {
+                                val prev = searchDb.getPage(pid)
+                                val combinedText = listOfNotNull(prev?.recognizedText?.takeIf { it.isNotBlank() }, displayText)
+                                    .distinct()
+                                    .joinToString("
+")
+                                val combinedLatex = listOfNotNull(prev?.latexEquations?.takeIf { it.isNotBlank() }, latexSource.takeIf { it.isNotBlank() })
+                                    .distinct()
+                                    .joinToString("
+")
+                                val tags = (prev?.tags.orEmpty() + OfflineOcrEngine.extractTags(combinedText)).distinct()
+                                val links = (prev?.backlinks.orEmpty() + OfflineOcrEngine.extractBacklinks(combinedText)).distinct()
+                                searchDb.upsertPage(
+                                    PageIndexRecord(
+                                        pageId = pid,
+                                        pageNumber = manifest.activePageIndex + 1,
+                                        title = prev?.title?.ifBlank { activePage.label } ?: activePage.label,
+                                        recognizedText = combinedText,
+                                        latexEquations = combinedLatex,
+                                        tags = tags,
+                                        backlinks = links,
+                                        updatedAtMs = System.currentTimeMillis(),
+                                    ),
+                                )
+                                graphRefreshNonce++
+                            }
+                            snackbarHostState.showSnackbar(
+                                if (isMath) "Converted to Math & indexed for Search/Graph" else "Converted to Text & indexed for Search/Graph",
+                            )
+                        }
+                    },
+                    onDismiss = {
+                        showConvertDialog = false
+                        editingTextOverlay = null
+                    },
+                )
+            }
+
+                        if (showSearchOcrDialog) {
                 SearchAndOcrDialog(
                     initialTab = searchOcrInitialTab,
                     activePage = activePage,

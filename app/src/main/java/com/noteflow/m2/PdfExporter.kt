@@ -144,6 +144,16 @@ object PdfExporter {
                     drawOverlayImage(canvas, store, img)
                 }
 
+                // 7. Converted Text & Math overlays (with exact 20-font styling)
+                overlays.textItems.forEach { textItem ->
+                    FontCatalog.drawTextOverlay(
+                        canvas = canvas,
+                        item = textItem,
+                        colorArgb = textItem.colorIntArgb,
+                        isSelected = false,
+                    )
+                }
+
                 canvas.restore()
                 pdfDocument.finishPage(pdfPage)
             }

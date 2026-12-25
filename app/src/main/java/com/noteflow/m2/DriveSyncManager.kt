@@ -23,12 +23,15 @@ import java.util.Locale
 import kotlin.coroutines.resume
 
 /**
- * M3 Google Drive Sync Engine (drive.file scope via Google Identity AuthorizationClient).
- * Zero bloated SDK dependencies: uses pure Android HttpURLConnection against Drive REST API v3.
- * Folder layout inside user's Google Drive:
- *   Noteflow/
- *     Notebooks/<Title>.noteflow.zip   (editable sync bundle, debounced 5-min auto-sync)
- *     Exports/<Title>.pdf              (laptop-readable flattened PDF)
+ * Student Notes Google Drive Sync Engine (drive.file scope via Google Identity AuthorizationClient).
+ * Efficient dual layout inside user's Google Drive:
+ *   Student Notes/
+ *     Exports/
+ *       <Mirrored Main Menu Folders>/
+ *         <Title>.pdf                  (laptop-readable flattened PDF mirroring your folder tree!)
+ *     Notebooks/
+ *       library.json                   (full folder tree, folder colors & notebook index)
+ *       <notebookId>.noteflow.zip      (flat, fast editable backup bundles)
  */
 class DriveSyncManager(private val context: Context) {
 
@@ -38,7 +41,8 @@ class DriveSyncManager(private val context: Context) {
         private const val KEY_AUTO_SYNC = "auto_sync_enabled"
         private const val KEY_LAST_SYNC_MS = "last_sync_ms"
         private const val KEY_CONNECTED = "was_connected"
-        private const val ROOT_FOLDER_NAME = "Noteflow"
+        private const val ROOT_FOLDER_NAME = "Student Notes"
+        private const val LEGACY_ROOT_FOLDER_NAME = "Noteflow"
         private const val NOTEBOOKS_SUBFOLDER = "Notebooks"
         private const val EXPORTS_SUBFOLDER = "Exports"
     }
@@ -101,7 +105,7 @@ class DriveSyncManager(private val context: Context) {
             .addOnFailureListener { e ->
                 val raw = e.localizedMessage ?: "Authorization failed"
                 val friendly = if (raw.contains("DEVELOPER_ERROR") || raw.contains("10:")) {
-                    "OAuth setup needed: register com.noteflow.m2 + GitHub Actions SHA-1 in Google Cloud Console."
+                    "OAuth setup needed: register com.noteflow.m2 + permanent SHA-1 in Google Cloud Console."
                 } else {
                     raw
                 }
@@ -116,23 +120,32 @@ class DriveSyncManager(private val context: Context) {
         token
     }
 
+    /**
+     * Syncs a single notebook (editable zip in Notebooks/ + flattened PDF in Exports/<folderPath>/).
+     */
     suspend fun syncNotebookAndPdfToDrive(
         accessToken: String,
         manifest: NotebookManifest,
         store: NotebookStore,
         bitmapCache: PageBitmapCache,
         alsoExportPdf: Boolean = true,
+        folderPathSegments: List<String> = emptyList(),
+        notebookTitleOverride: String? = null,
     ): String = withContext(Dispatchers.IO) {
-        val safeTitle = manifest.title.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "My_Notebook" }
+        val displayTitle = (notebookTitleOverride ?: manifest.title).ifBlank { "My_Notebook" }
+        val safeTitle = sanitizeDriveName(displayTitle)
         val rootFolderId = findOrCreateFolder(accessToken, ROOT_FOLDER_NAME, parentId = null)
         val notebooksFolderId = findOrCreateFolder(accessToken, NOTEBOOKS_SUBFOLDER, parentId = rootFolderId)
 
-        // 1. Export editable notebook bundle (.noteflow.zip) and upload/update in Noteflow/Notebooks/
         val tempZip = File(context.cacheDir, "drive_sync_${System.currentTimeMillis()}.noteflow.zip")
         val tempPdf = File(context.cacheDir, "drive_export_${System.currentTimeMillis()}.pdf")
         try {
             store.exportBackupZipToFile(tempZip)
-            val zipFileName = "$safeTitle.noteflow.zip"
+            val zipFileName = if (store.notebookId == NotebookStore.DEFAULT_NOTEBOOK_ID) {
+                "$safeTitle.noteflow.zip"
+            } else {
+                "${store.notebookId}.noteflow.zip"
+            }
             uploadOrUpdateFile(
                 accessToken = accessToken,
                 folderId = notebooksFolderId,
@@ -141,13 +154,20 @@ class DriveSyncManager(private val context: Context) {
                 file = tempZip,
             )
 
-            // 2. Optionally flatten and upload laptop-readable PDF to Noteflow/Exports/
             if (alsoExportPdf) {
-                val exportsFolderId = findOrCreateFolder(accessToken, EXPORTS_SUBFOLDER, parentId = rootFolderId)
-                PdfExporter.exportNotebookToPdfFile(context, manifest, store, bitmapCache, tempPdf, annotatedOnly = manifest.pages.size > 20)
+                val exportsRootId = findOrCreateFolder(accessToken, EXPORTS_SUBFOLDER, parentId = rootFolderId)
+                val targetExportFolderId = ensureNestedFolders(accessToken, exportsRootId, folderPathSegments, mutableMapOf())
+                PdfExporter.exportNotebookToPdfFile(
+                    context = context,
+                    manifest = manifest,
+                    store = store,
+                    bitmapCache = bitmapCache,
+                    destFile = tempPdf,
+                    annotatedOnly = manifest.pages.size > 20,
+                )
                 uploadOrUpdateFile(
                     accessToken = accessToken,
-                    folderId = exportsFolderId,
+                    folderId = targetExportFolderId,
                     fileName = "$safeTitle.pdf",
                     mimeType = "application/pdf",
                     file = tempPdf,
@@ -155,10 +175,15 @@ class DriveSyncManager(private val context: Context) {
             }
 
             markSyncedNow()
-            if (alsoExportPdf) {
-                "Synced $zipFileName + laptop PDF to Drive/Noteflow"
+            val pathLabel = if (folderPathSegments.isEmpty()) {
+                "Drive/Student Notes/Exports"
             } else {
-                "Synced $zipFileName to Drive/Noteflow/Notebooks"
+                "Drive/Student Notes/Exports/${folderPathSegments.joinToString("/")}"
+            }
+            if (alsoExportPdf) {
+                "Synced $safeTitle.pdf to $pathLabel"
+            } else {
+                "Synced backup to Drive/Student Notes/Notebooks"
             }
         } finally {
             tempZip.delete()
@@ -166,18 +191,104 @@ class DriveSyncManager(private val context: Context) {
         }
     }
 
+    /**
+     * Syncs the entire Main Outer Menu directly:
+     * 1. Uploads library.json to Student Notes/Notebooks/library.json
+     * 2. Creates every Main Menu folder & subfolder inside Student Notes/Exports/
+     * 3. Uploads every notebook's editable zip (Notebooks/) and laptop PDF (Exports/<FolderPath>/<Title>.pdf)
+     */
+    suspend fun syncWholeLibraryToDrive(
+        accessToken: String,
+        libraryStore: LibraryStore,
+        libraryManifest: LibraryManifest,
+        onProgress: (String) -> Unit = {},
+    ): LibraryManifest = withContext(Dispatchers.IO) {
+        val rootFolderId = findOrCreateFolder(accessToken, ROOT_FOLDER_NAME, parentId = null)
+        val notebooksFolderId = findOrCreateFolder(accessToken, NOTEBOOKS_SUBFOLDER, parentId = rootFolderId)
+        val exportsRootId = findOrCreateFolder(accessToken, EXPORTS_SUBFOLDER, parentId = rootFolderId)
+        val folderCache = mutableMapOf<String, String>()
+
+        // 1. Mirror all user-created Main Menu folders inside Student Notes/Exports/
+        onProgress("Mirroring ${libraryManifest.folders.size} folder(s) in Exports...")
+        libraryManifest.folders.forEach { folder ->
+            val segments = libraryStore.folderPathSegments(libraryManifest, folder.id)
+            ensureNestedFolders(accessToken, exportsRootId, segments, folderCache)
+        }
+
+        // 2. Sync each notebook's editable zip + mirrored Export PDF
+        val now = System.currentTimeMillis()
+        val updatedNotebooks = mutableListOf<LibraryNotebookEntry>()
+        libraryManifest.notebooks.forEachIndexed { idx, entry ->
+            onProgress("Syncing (${idx + 1}/${libraryManifest.notebooks.size}): ${entry.title}...")
+            val nbStore = NotebookStore(context, entry.id)
+            val nbCache = PageBitmapCache(nbStore)
+            try {
+                val nbManifest = nbStore.loadManifest().copy(title = entry.title)
+                val safeTitle = sanitizeDriveName(entry.title)
+                val segments = libraryStore.folderPathSegments(libraryManifest, entry.folderId)
+                val targetExportFolderId = ensureNestedFolders(accessToken, exportsRootId, segments, folderCache)
+
+                val tempZip = File(context.cacheDir, "lib_sync_${entry.id}_${System.currentTimeMillis()}.noteflow.zip")
+                val tempPdf = File(context.cacheDir, "lib_pdf_${entry.id}_${System.currentTimeMillis()}.pdf")
+                try {
+                    nbStore.exportBackupZipToFile(tempZip)
+                    val zipName = if (entry.id == NotebookStore.DEFAULT_NOTEBOOK_ID) {
+                        "$safeTitle.noteflow.zip"
+                    } else {
+                        "${entry.id}.noteflow.zip"
+                    }
+                    uploadOrUpdateFile(accessToken, notebooksFolderId, zipName, "application/zip", tempZip)
+
+                    PdfExporter.exportNotebookToPdfFile(
+                        context = context,
+                        manifest = nbManifest,
+                        store = nbStore,
+                        bitmapCache = nbCache,
+                        destFile = tempPdf,
+                        annotatedOnly = nbManifest.pages.size > 20,
+                    )
+                    uploadOrUpdateFile(accessToken, targetExportFolderId, "$safeTitle.pdf", "application/pdf", tempPdf)
+                } finally {
+                    tempZip.delete()
+                    tempPdf.delete()
+                }
+                updatedNotebooks += entry.copy(lastSyncedAtMs = now)
+            } finally {
+                nbCache.closeAll()
+            }
+        }
+
+        // 3. Save and upload updated library.json index
+        val finalManifest = libraryManifest.copy(notebooks = updatedNotebooks)
+        libraryStore.saveLibrary(finalManifest)
+        val libFile = libraryStore.libraryJsonFile()
+        if (libFile.exists()) {
+            uploadOrUpdateFile(accessToken, notebooksFolderId, "library.json", "application/json", libFile)
+        }
+
+        markSyncedNow()
+        finalManifest
+    }
+
     suspend fun restoreLatestNotebookFromDrive(
         accessToken: String,
         manifest: NotebookManifest,
         store: NotebookStore,
     ): NotebookManifest = withContext(Dispatchers.IO) {
-        val safeTitle = manifest.title.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "My_Notebook" }
+        val safeTitle = sanitizeDriveName(manifest.title.ifBlank { "My_Notebook" })
         val rootFolderId = findFileOrFolderId(accessToken, ROOT_FOLDER_NAME, isFolder = true, parentId = null)
-            ?: error("No Noteflow folder found in Google Drive yet")
+            ?: findFileOrFolderId(accessToken, LEGACY_ROOT_FOLDER_NAME, isFolder = true, parentId = null)
+            ?: error("No Student Notes folder found in Google Drive yet")
         val notebooksFolderId = findFileOrFolderId(accessToken, NOTEBOOKS_SUBFOLDER, isFolder = true, parentId = rootFolderId)
-            ?: error("No Notebooks subfolder found in Drive/Noteflow")
-        val zipFileId = findFileOrFolderId(accessToken, "$safeTitle.noteflow.zip", isFolder = false, parentId = notebooksFolderId)
-            ?: error("No synced backup '$safeTitle.noteflow.zip' found in Drive")
+            ?: error("No Notebooks subfolder found in Google Drive")
+        val preferredZip = if (store.notebookId == NotebookStore.DEFAULT_NOTEBOOK_ID) {
+            "$safeTitle.noteflow.zip"
+        } else {
+            "${store.notebookId}.noteflow.zip"
+        }
+        val zipFileId = findFileOrFolderId(accessToken, preferredZip, isFolder = false, parentId = notebooksFolderId)
+            ?: findFileOrFolderId(accessToken, "$safeTitle.noteflow.zip", isFolder = false, parentId = notebooksFolderId)
+            ?: error("No synced backup '$preferredZip' found in Drive")
 
         val tempZip = File(context.cacheDir, "drive_restore_${System.currentTimeMillis()}.zip")
         try {
@@ -187,6 +298,72 @@ class DriveSyncManager(private val context: Context) {
             tempZip.delete()
         }
     }
+
+    suspend fun restoreWholeLibraryFromDrive(
+        accessToken: String,
+        libraryStore: LibraryStore,
+        onProgress: (String) -> Unit = {},
+    ): LibraryManifest = withContext(Dispatchers.IO) {
+        val rootFolderId = findFileOrFolderId(accessToken, ROOT_FOLDER_NAME, isFolder = true, parentId = null)
+            ?: error("No Student Notes folder found in Google Drive yet")
+        val notebooksFolderId = findFileOrFolderId(accessToken, NOTEBOOKS_SUBFOLDER, isFolder = true, parentId = rootFolderId)
+            ?: error("No Notebooks subfolder found in Drive/Student Notes")
+        val libFileId = findFileOrFolderId(accessToken, "library.json", isFolder = false, parentId = notebooksFolderId)
+            ?: error("No library.json found in Drive yet. Run Sync All first.")
+
+        val tempLib = File(context.cacheDir, "restore_library_${System.currentTimeMillis()}.json")
+        val restoredManifest = try {
+            downloadFile(accessToken, libFileId, tempLib)
+            libraryStore.importLibraryJson(tempLib.readText())
+        } finally {
+            tempLib.delete()
+        }
+
+        restoredManifest.notebooks.forEachIndexed { idx, entry ->
+            onProgress("Restoring (${idx + 1}/${restoredManifest.notebooks.size}): ${entry.title}...")
+            val safeTitle = sanitizeDriveName(entry.title)
+            val zipName = if (entry.id == NotebookStore.DEFAULT_NOTEBOOK_ID) {
+                "$safeTitle.noteflow.zip"
+            } else {
+                "${entry.id}.noteflow.zip"
+            }
+            val zipId = findFileOrFolderId(accessToken, zipName, isFolder = false, parentId = notebooksFolderId)
+                ?: findFileOrFolderId(accessToken, "$safeTitle.noteflow.zip", isFolder = false, parentId = notebooksFolderId)
+            if (zipId != null) {
+                val tempZip = File(context.cacheDir, "restore_nb_${entry.id}_${System.currentTimeMillis()}.zip")
+                try {
+                    downloadFile(accessToken, zipId, tempZip)
+                    NotebookStore(context, entry.id).restoreBackupZipFromFile(tempZip)
+                } finally {
+                    tempZip.delete()
+                }
+            }
+        }
+        restoredManifest
+    }
+
+    private fun ensureNestedFolders(
+        accessToken: String,
+        rootId: String,
+        segments: List<String>,
+        cache: MutableMap<String, String>,
+    ): String {
+        var parentId = rootId
+        val pathBuilder = StringBuilder()
+        for (rawSeg in segments) {
+            val seg = sanitizeDriveFolderName(rawSeg)
+            pathBuilder.append('/').append(seg)
+            val key = pathBuilder.toString()
+            parentId = cache[key] ?: findOrCreateFolder(accessToken, seg, parentId).also { cache[key] = it }
+        }
+        return parentId
+    }
+
+    private fun sanitizeDriveName(raw: String): String =
+        raw.trim().replace(Regex("[^a-zA-Z0-9._\\- ]"), "_").replace(Regex("\\s+"), "_").ifBlank { "My_Notebook" }
+
+    private fun sanitizeDriveFolderName(raw: String): String =
+        raw.trim().replace(Regex("[/\\\\]"), "-").ifBlank { "Folder" }
 
     private fun findOrCreateFolder(accessToken: String, name: String, parentId: String?): String {
         val existing = findFileOrFolderId(accessToken, name, isFolder = true, parentId = parentId)
@@ -217,7 +394,7 @@ class DriveSyncManager(private val context: Context) {
         isFolder: Boolean,
         parentId: String?,
     ): String? {
-        val escapedName = name.replace("'", "\'")
+        val escapedName = name.replace("'", "\\'")
         val clauses = mutableListOf(
             "name = '$escapedName'",
             "trashed = false",
@@ -248,7 +425,7 @@ class DriveSyncManager(private val context: Context) {
         file: File,
     ): String {
         val existingId = findFileOrFolderId(accessToken, fileName, isFolder = false, parentId = folderId)
-        val boundary = "noteflow_boundary_${System.currentTimeMillis()}"
+        val boundary = "student_notes_boundary_${System.currentTimeMillis()}"
         val endpoint = if (existingId != null) {
             "https://www.googleapis.com/upload/drive/v3/files/$existingId?uploadType=multipart&fields=id"
         } else {
@@ -256,7 +433,10 @@ class DriveSyncManager(private val context: Context) {
         }
 
         val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-            requestMethod = if (existingId != null) "PATCH" else "POST"
+            requestMethod = "POST"
+            if (existingId != null) {
+                setRequestProperty("X-HTTP-Method-Override", "PATCH")
+            }
             doOutput = true
             setRequestProperty("Authorization", "Bearer $accessToken")
             setRequestProperty("Content-Type", "multipart/related; boundary=$boundary")
