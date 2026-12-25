@@ -552,7 +552,7 @@ fun M2NotebookScreen(
                 when (action) {
                     "restore" -> {
                         val restored = driveSyncManager.restoreLatestNotebookFromDrive(token, manifest, store)
-                        bitmapCache.clear()
+                        bitmapCache.closeAll()
                         strokesByPage = emptyMap()
                         overlaysByPage = emptyMap()
                         undoStack = emptyList()

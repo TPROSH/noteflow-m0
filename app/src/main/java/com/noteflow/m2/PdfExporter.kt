@@ -48,14 +48,24 @@ object PdfExporter {
                 canvas.drawRect(0f, 0f, PAGE_W.toFloat(), PAGE_H.toFloat(), bgPaint)
 
                 val rendered = runCatching {
-                    bitmapCache.getOrRender(page, darkMode = false)
+                    bitmapCache.renderFullPage(page)
                 }.getOrNull()
+                val bmp = rendered?.bitmap
 
-                if (rendered != null && !rendered.bitmap.isRecycled) {
-                    val bmp = rendered.bitmap
+                if (bmp != null && !bmp.isRecycled) {
                     val srcRect = Rect(0, 0, bmp.width, bmp.height)
                     val dstRect = RectF(0f, 0f, PAGE_W.toFloat(), PAGE_H.toFloat())
                     canvas.drawBitmap(bmp, srcRect, dstRect, Paint(Paint.FILTER_BITMAP_FLAG))
+                } else if (page.kind == PageKind.BLANK_RULED) {
+                    val linePaint = Paint().apply {
+                        color = android.graphics.Color.rgb(215, 224, 234)
+                        strokeWidth = 1.5f
+                    }
+                    var y = 110f
+                    while (y < PAGE_H - 60f) {
+                        canvas.drawLine(60f, y, PAGE_W - 60f, y, linePaint)
+                        y += 48f
+                    }
                 }
 
                 val overlays = store.loadPageOverlays(page.id)
