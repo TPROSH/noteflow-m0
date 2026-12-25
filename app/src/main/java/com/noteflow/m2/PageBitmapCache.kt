@@ -7,7 +7,9 @@ import android.graphics.pdf.PdfRenderer
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -201,13 +203,17 @@ class PageBitmapCache(private val store: NotebookStore) {
         }
 
     fun closeAll() {
-        openRenderers.values.forEach { (pfd, renderer) ->
-            runCatching { renderer.close() }
-            runCatching { pfd.close() }
-        }
-        openRenderers.clear()
         mainCache.evictAll()
         thumbCache.evictAll()
         overlayCache.evictAll()
+        CoroutineScope(Dispatchers.IO).launch {
+            rendererMutex.withLock {
+                openRenderers.values.forEach { (pfd, renderer) ->
+                    runCatching { renderer.close() }
+                    runCatching { pfd.close() }
+                }
+                openRenderers.clear()
+            }
+        }
     }
 }

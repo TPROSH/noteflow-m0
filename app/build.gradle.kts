@@ -13,8 +13,8 @@ android {
         applicationId = "com.noteflow.m2"
         minSdk = 26
         targetSdk = 36
-        versionCode = 14
-        versionName = "1.3.1"
+        versionCode = 15
+        versionName = "1.3.2"
     }
 
     signingConfigs {
@@ -78,4 +78,7 @@ dependencies {
 
     // Open-source MIT ONNX Runtime for offline local OCR models (M4)
     implementation(libs.onnxruntime.android)
+
+    // On-device offline handwriting recognition (100% free, zero API key)
+    implementation(libs.mlkit.digital.ink)
 }

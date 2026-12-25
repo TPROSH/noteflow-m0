@@ -40,6 +40,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -69,6 +70,7 @@ fun ConvertSelectionDialog(
     initialFontSizePx: Float,
     hasSelectedStrokes: Boolean,
     strokeSummaryHint: String,
+    onRecognizeStrokes: (suspend () -> HandwritingOcrResult)? = null,
     onConfirm: (
         displayText: String,
         isMath: Boolean,
@@ -92,6 +94,25 @@ fun ConvertSelectionDialog(
     var fontSizePx by remember { mutableFloatStateOf(initialFontSizePx.coerceIn(22f, 96f)) }
     var colorArgb by remember { mutableIntStateOf(initialColorArgb) }
     var replaceStrokes by remember { mutableStateOf(hasSelectedStrokes) }
+    var isRecognizing by remember { mutableStateOf(false) }
+    var ocrStatusText by remember { mutableStateOf(strokeSummaryHint) }
+    var ocrCandidates by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    LaunchedEffect(hasSelectedStrokes, onRecognizeStrokes) {
+        if (hasSelectedStrokes && onRecognizeStrokes != null && rawInput.isBlank()) {
+            isRecognizing = true
+            ocrStatusText = "Recognizing handwriting offline..."
+            val res = runCatching { onRecognizeStrokes() }.getOrNull()
+            isRecognizing = false
+            if (res != null) {
+                ocrStatusText = res.statusMessage
+                ocrCandidates = res.candidates
+                if (res.bestText.isNotBlank() && rawInput.isBlank()) {
+                    rawInput = res.bestText
+                }
+            }
+        }
+    }
 
     val activeFont = remember(selectedFontId) { FontCatalog.byId(selectedFontId) }
     val previewDisplayText = remember(rawInput, isMathMode) {
@@ -168,12 +189,28 @@ fun ConvertSelectionDialog(
                     }
                 }
 
-                if (strokeSummaryHint.isNotBlank()) {
+                if (ocrStatusText.isNotBlank()) {
                     Text(
-                        text = strokeSummaryHint,
+                        text = ocrStatusText,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (isRecognizing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+                if (ocrCandidates.size > 1) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                    ) {
+                        ocrCandidates.forEach { cand ->
+                            FilterChip(
+                                selected = rawInput == cand,
+                                onClick = { rawInput = cand },
+                                label = { Text(cand) },
+                            )
+                        }
+                    }
                 }
 
                 OutlinedTextField(

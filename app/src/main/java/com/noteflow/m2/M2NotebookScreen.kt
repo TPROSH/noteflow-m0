@@ -308,10 +308,12 @@ fun M2NotebookScreen(
         if (cycleToolSignal > 0) cycleToNextTool()
     }
 
-    LaunchedEffect(showPageManager, showZoomPopover, showGoToPage, showToolPopover, showRecolorDialog, croppingImage) {
-        onOverlayOpenChanged(
-            showPageManager || showZoomPopover || showGoToPage || showToolPopover || showRecolorDialog || croppingImage != null,
-        )
+    val anyOverlayOpen = showPageManager || showZoomPopover || showGoToPage || showToolPopover ||
+        showRecolorDialog || showThicknessDialog || showDefaultTemplateDialog || showDriveSyncDialog ||
+        showSearchOcrDialog || showKnowledgeGraph || showConvertDialog || showOverflowMenu ||
+        croppingImage != null
+    LaunchedEffect(anyOverlayOpen) {
+        onOverlayOpenChanged(anyOverlayOpen)
     }
     LaunchedEffect(activeTool) { onActiveToolChanged(activeTool) }
     LaunchedEffect(isFrameLocked) { onFrameLockedChanged(isFrameLocked) }
@@ -338,7 +340,8 @@ fun M2NotebookScreen(
     LaunchedEffect(Unit) {
         val loaded = store.loadManifest()
         val safeIdx = loaded.activePageIndex.coerceIn(0, (loaded.pages.size - 1).coerceAtLeast(0))
-        manifest = loaded.copy(activePageIndex = safeIdx)
+        val syncedTitle = notebookTitle.takeIf { it.isNotBlank() } ?: loaded.title
+        manifest = loaded.copy(title = syncedTitle, activePageIndex = safeIdx)
         val firstPageId = manifest.pages[safeIdx].id
         strokesByPage = mapOf(firstPageId to store.loadPageStrokes(firstPageId))
         overlaysByPage = mapOf(firstPageId to store.loadPageOverlays(firstPageId))
@@ -355,12 +358,16 @@ fun M2NotebookScreen(
         runCatching {
             val existing = searchDb.getPage(page.id)
             val scan = ocrEngine.analyzePageInk(pageStrokes, pageOv.shapes)
+            val inkOcrText = if (pageStrokes.isNotEmpty()) {
+                runCatching { ocrEngine.recognizeHandwriting(pageStrokes, allowDownload = false).bestText }.getOrDefault("")
+            } else ""
             val overlayText = pageOv.textItems.joinToString("\n") { it.text }.trim()
             val overlayLatex = pageOv.textItems.mapNotNull { it.latexSource.takeIf { s -> s.isNotBlank() } }.joinToString("\n").trim()
             val mergedText = listOfNotNull(
                 overlayText.takeIf { it.isNotBlank() },
+                inkOcrText.takeIf { it.isNotBlank() },
                 existing?.recognizedText?.takeIf { it.isNotBlank() && !it.startsWith("Detected ") },
-                scan.summaryText.takeIf { overlayText.isBlank() && existing?.recognizedText.isNullOrBlank() },
+                scan.summaryText.takeIf { overlayText.isBlank() && inkOcrText.isBlank() && existing?.recognizedText.isNullOrBlank() },
             ).distinct().joinToString("\n")
             val mergedLatex = listOfNotNull(
                 overlayLatex.takeIf { it.isNotBlank() },
@@ -384,6 +391,11 @@ fun M2NotebookScreen(
             )
             true
         }.getOrDefault(false)
+    }
+
+    // Silently prefetch 20MB offline ML Kit English handwriting model once so To Text / To Math is instant
+    LaunchedEffect(Unit) {
+        runCatching { ocrEngine.ensureOfflineInkModelDownloaded() }
     }
 
     // Automatic full-notebook background Knowledge Graph scan on launch
@@ -522,6 +534,7 @@ fun M2NotebookScreen(
         overlays: PageOverlayData? = null,
     ) {
         lastDirtyMs = SystemClock.uptimeMillis()
+        onNotebookModified()
         val stampedManifest = if (pageIdToSave != null && canvasSize.width > 100 && canvasSize.height > 100) {
             val cw = canvasSize.width.toFloat()
             val ch = canvasSize.height.toFloat()
@@ -538,9 +551,11 @@ fun M2NotebookScreen(
             manifest = stampedManifest
         }
         scope.launch {
-            store.saveManifest(stampedManifest)
-            if (pageIdToSave != null && strokes != null) store.savePageStrokes(pageIdToSave, strokes)
-            if (pageIdToSave != null && overlays != null) store.savePageOverlays(pageIdToSave, overlays)
+            runCatching {
+                store.saveManifest(stampedManifest)
+                if (pageIdToSave != null && strokes != null) store.savePageStrokes(pageIdToSave, strokes)
+                if (pageIdToSave != null && overlays != null) store.savePageOverlays(pageIdToSave, overlays)
+            }
         }
     }
 
@@ -584,8 +599,9 @@ fun M2NotebookScreen(
         strokesByPage = prev.strokesByPage
         overlaysByPage = restoreForegroundWithEmbeddedPreserved(prev.foregroundOverlaysByPage)
         clearSelection()
-        val pid = manifest.pages[manifest.activePageIndex].id
-        persistState(manifest, pid, strokesByPage[pid].orEmpty(), overlaysByPage[pid] ?: PageOverlayData())
+        val safeIdx = manifest.activePageIndex.coerceIn(0, (manifest.pages.size - 1).coerceAtLeast(0))
+        val pid = manifest.pages.getOrNull(safeIdx)?.id
+        persistState(manifest, pid, pid?.let { strokesByPage[it].orEmpty() }, pid?.let { overlaysByPage[it] ?: PageOverlayData() })
     }
 
     fun performRedo() {
@@ -600,16 +616,23 @@ fun M2NotebookScreen(
         strokesByPage = next.strokesByPage
         overlaysByPage = restoreForegroundWithEmbeddedPreserved(next.foregroundOverlaysByPage)
         clearSelection()
-        val pid = manifest.pages[manifest.activePageIndex].id
-        persistState(manifest, pid, strokesByPage[pid].orEmpty(), overlaysByPage[pid] ?: PageOverlayData())
+        val safeIdx = manifest.activePageIndex.coerceIn(0, (manifest.pages.size - 1).coerceAtLeast(0))
+        val pid = manifest.pages.getOrNull(safeIdx)?.id
+        persistState(manifest, pid, pid?.let { strokesByPage[it].orEmpty() }, pid?.let { overlaysByPage[it] ?: PageOverlayData() })
     }
 
-    fun updateActiveOverlays(transform: (PageOverlayData) -> PageOverlayData, recordUndo: Boolean = true) {
+    fun updateActiveOverlays(
+        transform: (PageOverlayData) -> PageOverlayData,
+        recordUndo: Boolean = true,
+        persist: Boolean = true,
+    ) {
         if (recordUndo) pushUndoSnapshot()
         val current = overlaysByPage[activePage.id] ?: PageOverlayData()
         val nextData = transform(current)
         overlaysByPage = overlaysByPage + (activePage.id to nextData)
-        persistState(manifest, activePage.id, overlays = nextData)
+        if (persist) {
+            persistState(manifest, activePage.id, overlays = nextData)
+        }
     }
 
     // Compute combined bounding box of all currently selected strokes & shapes (for Lasso move/resize)
@@ -701,6 +724,9 @@ fun M2NotebookScreen(
                     else -> driveSyncManager.syncNotebookAndPdfToDrive(token, manifest, store, bitmapCache, alsoExportPdf = true, folderPathSegments = folderPathSegments, notebookTitleOverride = notebookTitle).also { onNotebookSynced() }
                 }
             }.onSuccess { msg ->
+                if (action != "restore") {
+                    lastDirtyMs = 0L
+                }
                 driveSyncState = driveSyncState.copy(
                     isConnected = true,
                     isSyncing = false,
@@ -795,17 +821,26 @@ fun M2NotebookScreen(
     // Debounced 5-minute background Google Drive auto-sync (M3)
     LaunchedEffect(lastDirtyMs, driveSyncState.autoSyncEnabled, driveSyncState.isConnected) {
         if (lastDirtyMs > 0L && driveSyncState.autoSyncEnabled && driveSyncState.isConnected) {
-            delay(2 * 60 * 1000L)
+            delay(5 * 60 * 1000L)
             triggerDriveAction("sync_pdf", interactive = false)
         }
     }
 
     // Flush to Google Drive when leaving the app (ON_STOP) if edits are pending
     val lifecycleOwner = LocalLifecycleOwner.current
+    val latestLastDirtyMs by rememberUpdatedState(lastDirtyMs)
+    val latestDriveSyncState by rememberUpdatedState(driveSyncState)
+    val latestTriggerDriveSync by rememberUpdatedState({ triggerDriveAction("sync_pdf", interactive = false) })
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && lastDirtyMs > 0L && driveSyncState.autoSyncEnabled && driveSyncState.isConnected) {
-                triggerDriveAction("sync_pdf", interactive = false)
+            if (
+                event == Lifecycle.Event.ON_STOP &&
+                latestLastDirtyMs > 0L &&
+                latestDriveSyncState.autoSyncEnabled &&
+                latestDriveSyncState.isConnected &&
+                !latestDriveSyncState.isSyncing
+            ) {
+                latestTriggerDriveSync()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -970,12 +1005,12 @@ fun M2NotebookScreen(
 
         clearSelection()
 
-        // 3. Check Android 16 PDF GotoLinks
+        // 3. Check Android 16 PDF GotoLinks (in logical page coordinates matching pagePt)
         val pageData = renderedPage ?: return
-        if (pageData.gotoLinks.isEmpty() || canvasSize.width <= 0 || canvasSize.height <= 0) return
+        if (pageData.gotoLinks.isEmpty() || logicalPageWidth <= 0f || logicalPageHeight <= 0f) return
         val bmp = pageData.bitmap ?: return
-        val cw = canvasSize.width.toFloat()
-        val ch = canvasSize.height.toFloat()
+        val cw = logicalPageWidth
+        val ch = logicalPageHeight
         val fitScale = min(cw / bmp.width.toFloat(), ch / bmp.height.toFloat())
         val drawW = bmp.width * fitScale
         val drawH = bmp.height * fitScale
@@ -1852,6 +1887,27 @@ fun M2NotebookScreen(
                                                                 }
                                                             }
 
+                                                            // 1b. Circle-to-Lasso selection from Pen mode
+                                                            if (penNow.circleToLasso) {
+                                                                val loop = LassoEngine.detectCircleLassoPolygon(builtStroke)
+                                                                if (loop != null) {
+                                                                    val hitStrokes = currentStrokes.indices.filter { idx ->
+                                                                        LassoEngine.isStrokeSelectedByPolygon(currentStrokes[idx], loop)
+                                                                    }.toSet()
+                                                                    val hitShapes = currentOverlays.shapes.filter { sh ->
+                                                                        LassoEngine.isPointInPolygon(Offset(sh.centerX, sh.centerY), loop)
+                                                                    }.map { it.id }.toSet()
+                                                                    if (hitStrokes.isNotEmpty() || hitShapes.isNotEmpty()) {
+                                                                        selectedImageId = null
+                                                                        selectedTextId = null
+                                                                        selectedStrokeIndices = hitStrokes
+                                                                        selectedShapeIds = hitShapes
+                                                                        activeTool = ActiveTool.LASSO
+                                                                        continue
+                                                                    }
+                                                                }
+                                                            }
+
                                                             // 2. Hold-to-Draw Shape Snapping
                                                             if (penNow.holdToDrawShape) {
                                                                 val snapped = ShapeRecognizer.tryRecognizeShape(builtStroke, isDashed = false)
@@ -1907,6 +1963,27 @@ fun M2NotebookScreen(
                                                         val nextOv = currentOverlays.copy(shapes = remainingShapes)
                                                         overlaysByPage = overlaysByPage + (pageNow.id to nextOv)
                                                         persistState(latestManifest, pageNow.id, strokes = remainingStrokes, overlays = nextOv)
+                                                        return@InProgressStrokes
+                                                    }
+                                                }
+                                            }
+
+                                            // 1b. Circle-to-Lasso selection from Pen mode
+                                            if (isPen && penNow.circleToLasso && newStrokes.size == 1) {
+                                                val loop = LassoEngine.detectCircleLassoPolygon(newStrokes.first())
+                                                if (loop != null) {
+                                                    val hitStrokes = currentStrokes.indices.filter { idx ->
+                                                        LassoEngine.isStrokeSelectedByPolygon(currentStrokes[idx], loop)
+                                                    }.toSet()
+                                                    val hitShapes = currentOverlays.shapes.filter { sh ->
+                                                        LassoEngine.isPointInPolygon(Offset(sh.centerX, sh.centerY), loop)
+                                                    }.map { it.id }.toSet()
+                                                    if (hitStrokes.isNotEmpty() || hitShapes.isNotEmpty()) {
+                                                        selectedImageId = null
+                                                        selectedTextId = null
+                                                        selectedStrokeIndices = hitStrokes
+                                                        selectedShapeIds = hitShapes
+                                                        activeTool = ActiveTool.LASSO
                                                         return@InProgressStrokes
                                                     }
                                                 }
@@ -1969,7 +2046,18 @@ fun M2NotebookScreen(
                                                         )
                                                     }
                                                 },
-                                                onDragCancel = { eraserCursor = null },
+                                                onDragCancel = {
+                                                    eraserCursor = null
+                                                    if (erasedInGesture) {
+                                                        val pid = activePage.id
+                                                        persistState(
+                                                            manifest,
+                                                            pid,
+                                                            strokes = strokesByPage[pid].orEmpty(),
+                                                            overlays = overlaysByPage[pid] ?: PageOverlayData(),
+                                                        )
+                                                    }
+                                                },
                                                 onDrag = { change, _ ->
                                                     val pos = change.position
                                                     eraserCursor = pos
@@ -2059,6 +2147,7 @@ fun M2NotebookScreen(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxSize()
+                                        .zIndex(3f)
                                         .pointerInput(activePage.id, activePageOverlays) {
                                             detectTapGestures(
                                                 onDoubleTap = { pt ->
@@ -2161,7 +2250,12 @@ fun M2NotebookScreen(
                                                         LassoEngine.isPointInPolygon(Offset(sh.centerX, sh.centerY), poly)
                                                     }.map { it.id }.toSet()
                                                     val hitImg = activePageOverlays.images.lastOrNull { img ->
-                                                        LassoEngine.isPointInPolygon(Offset(img.centerX, img.centerY), poly)
+                                                        val hw = img.width / 2f
+                                                        val hh = img.height / 2f
+                                                        LassoEngine.isPointInPolygon(Offset(img.centerX, img.centerY), poly) ||
+                                                            LassoEngine.isPointInPolygon(Offset(img.centerX - hw, img.centerY - hh), poly) ||
+                                                            LassoEngine.isPointInPolygon(Offset(img.centerX + hw, img.centerY + hh), poly) ||
+                                                            poly.any { p -> abs(p.x - img.centerX) <= hw && abs(p.y - img.centerY) <= hh }
                                                     }
                                                     val hitText = activePageOverlays.textItems.lastOrNull { t ->
                                                         LassoEngine.isPointInPolygon(Offset(t.centerX, t.centerY), poly)
@@ -2240,21 +2334,28 @@ fun M2NotebookScreen(
                                                         .clip(CircleShape)
                                                         .background(Color(0xFF00E5FF))
                                                         .pointerInput(sid) {
-                                                            detectDragGestures { change, dragAmount ->
-                                                                change.consume()
-                                                                updateActiveOverlays(
-                                                                    transform = { data ->
-                                                                        data.copy(
-                                                                            shapes = data.shapes.map {
-                                                                                if (it.id == sid) {
-                                                                                    it.copy(rotationDegrees = (it.rotationDegrees + dragAmount.x * 0.6f) % 360f)
-                                                                                } else it
-                                                                            },
-                                                                        )
-                                                                    },
-                                                                    recordUndo = false,
-                                                                )
-                                                            }
+                                                            detectDragGestures(
+                                                                onDragStart = { pushUndoSnapshot() },
+                                                                onDragEnd = {
+                                                                    persistState(manifest, activePage.id, overlays = overlaysByPage[activePage.id])
+                                                                },
+                                                                onDrag = { change, dragAmount ->
+                                                                    change.consume()
+                                                                    updateActiveOverlays(
+                                                                        transform = { data ->
+                                                                            data.copy(
+                                                                                shapes = data.shapes.map {
+                                                                                    if (it.id == sid) {
+                                                                                        it.copy(rotationDegrees = (it.rotationDegrees + dragAmount.x * 0.6f) % 360f)
+                                                                                    } else it
+                                                                                },
+                                                                            )
+                                                                        },
+                                                                        recordUndo = false,
+                                                                        persist = false,
+                                                                    )
+                                                                },
+                                                            )
                                                         },
                                                     contentAlignment = Alignment.Center,
                                                 ) {
@@ -2389,6 +2490,7 @@ fun M2NotebookScreen(
                                                             )
                                                         },
                                                         recordUndo = false,
+                                                                    persist = false,
                                                     )
                                                 },
                                             )
@@ -2424,6 +2526,7 @@ fun M2NotebookScreen(
                                                                 )
                                                             },
                                                             recordUndo = false,
+                                                                    persist = false,
                                                         )
                                                     },
                                                 )
@@ -2491,6 +2594,7 @@ fun M2NotebookScreen(
                                                             )
                                                         },
                                                         recordUndo = false,
+                                                                    persist = false,
                                                     )
                                                 },
                                             )
@@ -2526,6 +2630,7 @@ fun M2NotebookScreen(
                                                                 )
                                                             },
                                                             recordUndo = false,
+                                                                    persist = false,
                                                         )
                                                     },
                                                 )
@@ -2607,8 +2712,8 @@ fun M2NotebookScreen(
                 }
             }
 
-            // Floating Action Bar for Select Mode (To Text / To Math / 20 Fonts / Color / Thickness / Cut / Paste / Duplicate / Delete)
-            if (activeTool == ActiveTool.LASSO || selectedStrokeIndices.isNotEmpty() || selectedShapeIds.isNotEmpty() || selectedTextId != null) {
+            // Floating Action Bar for Select Mode (hidden while an image is selected so Crop/Background/Delete stays visible)
+            if (selectedImg == null && (activeTool == ActiveTool.LASSO || selectedStrokeIndices.isNotEmpty() || selectedShapeIds.isNotEmpty() || selectedTextId != null)) {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     tonalElevation = 8.dp,
@@ -2652,7 +2757,6 @@ fun M2NotebookScreen(
                         if (activeSelectedText != null) {
                             IconButton(
                                 onClick = {
-                                    pushUndoSnapshot()
                                     updateActiveOverlays({ ov ->
                                         ov.copy(textItems = ov.textItems.filterNot { it.id == activeSelectedText.id })
                                     })
@@ -2903,7 +3007,7 @@ fun M2NotebookScreen(
                 val selectedShapes = activePageOverlays.shapes.filter { it.id in selectedShapeIds }
                 val scanHint = remember(selectedStrokes, selectedShapes, editingTextOverlay) {
                     if (editingTextOverlay != null) {
-                        "Editing placed ${if (editingTextOverlay!!.isMath) "Math" else "Text"} box • Choose any of 20 offline fonts"
+                        "Editing placed ${if (editingTextOverlay?.isMath == true) "Math" else "Text"} box • Choose any of 20 offline fonts"
                     } else if (selectedStrokes.isNotEmpty()) {
                         val scan = ocrEngine.analyzePageInk(selectedStrokes, selectedShapes)
                         scan.summaryText
@@ -2931,6 +3035,9 @@ fun M2NotebookScreen(
                     initialFontSizePx = editingTextOverlay?.fontSizePx ?: 42f,
                     hasSelectedStrokes = selectedStrokeIndices.isNotEmpty() && editingTextOverlay == null,
                     strokeSummaryHint = scanHint,
+                    onRecognizeStrokes = if (selectedStrokes.isNotEmpty() && editingTextOverlay == null) {
+                        { ocrEngine.recognizeHandwriting(selectedStrokes, allowDownload = true) }
+                    } else null,
                     onConfirm = { displayText, isMath, latexSource, fontId, fontSizePx, colorArgb, replaceSelected ->
                         pushUndoSnapshot()
                         lastChosenFontId = fontId
@@ -3057,6 +3164,7 @@ fun M2NotebookScreen(
                     activePageShapes = activePageOverlays.shapes,
                     searchDb = searchDb,
                     ocrEngine = ocrEngine,
+                    notebookPageIds = remember(manifest.pages) { manifest.pages.map { it.id }.toSet() },
                     onJumpToPageId = { pid ->
                         val targetIdx = manifest.pages.indexOfFirst { it.id == pid }
                         if (targetIdx >= 0) jumpToPageIndex(targetIdx)
@@ -3147,6 +3255,7 @@ fun M2NotebookScreen(
                 onSelectPage = { jumpToPageIndex(it) },
                 onReorderPage = { fromIndex, toIndex ->
                     if (fromIndex in manifest.pages.indices && toIndex in manifest.pages.indices && fromIndex != toIndex) {
+                        pushUndoSnapshot()
                         val activeId = activePage.id
                         val updated = manifest.pages.toMutableList()
                         val moved = updated.removeAt(fromIndex)
@@ -3170,8 +3279,8 @@ fun M2NotebookScreen(
                     strokesByPage = strokesByPage + (copy.id to strokesByPage[original.id].orEmpty())
                     overlaysByPage = overlaysByPage + (copy.id to (overlaysByPage[original.id] ?: PageOverlayData()))
                     scope.launch {
-                        store.copyPageData(original.id, copy.id)
-                        store.saveManifest(nextManifest)
+                        runCatching { store.copyPageData(original.id, copy.id) }
+                        persistState(nextManifest)
                     }
                 },
                 onDeletePage = { idx ->
@@ -3185,8 +3294,10 @@ fun M2NotebookScreen(
                     strokesByPage = strokesByPage - removed.id
                     overlaysByPage = overlaysByPage - removed.id
                     scope.launch {
-                        store.deletePageData(removed.id)
-                        store.saveManifest(nextManifest)
+                        runCatching { store.deletePageData(removed.id) }
+                        runCatching { searchDb.deletePage(removed.id) }
+                        graphRefreshNonce++
+                        persistState(nextManifest)
                     }
                 },
                 onRotatePage = { idx ->

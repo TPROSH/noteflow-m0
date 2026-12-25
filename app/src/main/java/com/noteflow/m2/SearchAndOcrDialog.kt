@@ -62,6 +62,7 @@ fun SearchAndOcrDialog(
     activePageShapes: List<CanvasShape>,
     searchDb: SearchIndexDb,
     ocrEngine: OfflineOcrEngine,
+    notebookPageIds: Set<String> = emptySet(),
     onJumpToPageId: (String) -> Unit,
     onImportOnnxModel: () -> Unit,
     onSavedIndex: () -> Unit,
@@ -95,9 +96,10 @@ fun SearchAndOcrDialog(
         }
     }
 
-    LaunchedEffect(searchQuery, selectedTab) {
+    LaunchedEffect(searchQuery, selectedTab, notebookPageIds) {
         if (selectedTab == 0) {
-            searchHits = runCatching { searchDb.search(searchQuery) }.getOrDefault(emptyList())
+            val allHits = runCatching { searchDb.search(searchQuery) }.getOrDefault(emptyList())
+            searchHits = if (notebookPageIds.isEmpty()) allHits else allHits.filter { it.pageId in notebookPageIds }
         }
     }
 

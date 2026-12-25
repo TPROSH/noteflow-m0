@@ -12,6 +12,8 @@ import androidx.ink.storage.encode
 import androidx.ink.strokes.Stroke
 import androidx.ink.strokes.StrokeInputBatch
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -20,6 +22,7 @@ import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.UUID
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.Collections
@@ -47,6 +50,8 @@ class NotebookStore(
     private val quarantineDir: File get() = File(appContext.filesDir, "corrupt_quarantine").apply { mkdirs() }
     private val manifestFile: File get() = File(rootDir, "notebook.json")
     private val manifestBackupFile: File get() = File(rootDir, "notebook.json.bak")
+
+    private val ioMutex = Mutex()
 
     // Tracks pages that failed to parse so we NEVER silently overwrite their quarantined originals
     private val quarantinedPages: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
@@ -100,14 +105,20 @@ class NotebookStore(
     }
 
     suspend fun saveManifest(manifest: NotebookManifest) = withContext(Dispatchers.IO) {
-        if (manifestFile.exists()) {
-            runCatching { manifestFile.copyTo(manifestBackupFile, overwrite = true) }
-        }
-        val tmp = File(rootDir, "notebook.json.tmp")
-        tmp.writeText(json.encodeToString(manifest))
-        if (!tmp.renameTo(manifestFile)) {
-            tmp.copyTo(manifestFile, overwrite = true)
-            tmp.delete()
+        ioMutex.withLock {
+            if (manifestFile.exists()) {
+                runCatching { manifestFile.copyTo(manifestBackupFile, overwrite = true) }
+            }
+            val tmp = File(rootDir, "notebook_${UUID.randomUUID()}.tmp")
+            try {
+                tmp.writeText(json.encodeToString(manifest))
+                if (!tmp.renameTo(manifestFile)) {
+                    tmp.copyTo(manifestFile, overwrite = true)
+                    tmp.delete()
+                }
+            } finally {
+                if (tmp.exists()) runCatching { tmp.delete() }
+            }
         }
     }
 
@@ -127,7 +138,9 @@ class NotebookStore(
             quarantinedPages.remove("strokes:$pageId")
         }
         if (strokes.isEmpty()) {
-            if (target.exists()) target.delete()
+            ioMutex.withLock {
+                if (target.exists()) target.delete()
+            }
             return@withContext
         }
         val records = strokes.mapNotNull { stroke ->
@@ -145,11 +158,17 @@ class NotebookStore(
                 )
             }.getOrNull()
         }
-        val tmp = File(strokesDir, "$pageId.json.tmp")
-        tmp.writeText(json.encodeToString(records))
-        if (!tmp.renameTo(target)) {
-            tmp.copyTo(target, overwrite = true)
-            tmp.delete()
+        ioMutex.withLock {
+            val tmp = File(strokesDir, "${pageId}_${UUID.randomUUID()}.tmp")
+            try {
+                tmp.writeText(json.encodeToString(records))
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+            } finally {
+                if (tmp.exists()) runCatching { tmp.delete() }
+            }
         }
     }
 
@@ -181,20 +200,26 @@ class NotebookStore(
     }
 
     suspend fun savePageOverlays(pageId: String, overlays: PageOverlayData) = withContext(Dispatchers.IO) {
-        val target = File(overlaysDir, "$pageId.json")
-        if (quarantinedPages.contains("overlays:$pageId") && target.exists()) {
-            quarantineFile(target, "presave_overlays_$pageId")
-            quarantinedPages.remove("overlays:$pageId")
-        }
-        if (overlays.shapes.isEmpty() && overlays.images.isEmpty()) {
-            if (target.exists()) target.delete()
-            return@withContext
-        }
-        val tmp = File(overlaysDir, "$pageId.json.tmp")
-        tmp.writeText(json.encodeToString(overlays))
-        if (!tmp.renameTo(target)) {
-            tmp.copyTo(target, overwrite = true)
-            tmp.delete()
+        ioMutex.withLock {
+            val target = File(overlaysDir, "$pageId.json")
+            if (quarantinedPages.contains("overlays:$pageId") && target.exists()) {
+                quarantineFile(target, "presave_overlays_$pageId")
+                quarantinedPages.remove("overlays:$pageId")
+            }
+            if (overlays.shapes.isEmpty() && overlays.images.isEmpty() && overlays.textItems.isEmpty()) {
+                if (target.exists()) target.delete()
+                return@withLock
+            }
+            val tmp = File(overlaysDir, "${pageId}_${UUID.randomUUID()}.tmp")
+            try {
+                tmp.writeText(json.encodeToString(overlays))
+                if (!tmp.renameTo(target)) {
+                    tmp.copyTo(target, overwrite = true)
+                    tmp.delete()
+                }
+            } finally {
+                if (tmp.exists()) runCatching { tmp.delete() }
+            }
         }
     }
 

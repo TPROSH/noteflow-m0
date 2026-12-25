@@ -7,13 +7,29 @@ import android.graphics.RectF
 import android.net.Uri
 import androidx.ink.strokes.Stroke
 import androidx.ink.strokes.StrokeInput
+import com.google.mlkit.common.model.DownloadConditions
+import com.google.mlkit.common.model.RemoteModelManager
+import com.google.mlkit.vision.digitalink.recognition.DigitalInkRecognition
+import com.google.mlkit.vision.digitalink.recognition.DigitalInkRecognitionModel
+import com.google.mlkit.vision.digitalink.recognition.DigitalInkRecognitionModelIdentifier
+import com.google.mlkit.vision.digitalink.recognition.DigitalInkRecognizerOptions
+import com.google.mlkit.vision.digitalink.recognition.Ink
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+
+data class HandwritingOcrResult(
+    val bestText: String,
+    val candidates: List<String>,
+    val statusMessage: String,
+    val success: Boolean,
+)
 
 data class OcrScanResult(
     val summaryText: String,
@@ -39,6 +55,153 @@ data class OnnxModelInfo(
 class OfflineOcrEngine(private val context: Context) {
 
     private val modelsDir = File(context.filesDir, "onnx_models").apply { mkdirs() }
+
+    private val englishModel: DigitalInkRecognitionModel? by lazy {
+        runCatching {
+            val id = DigitalInkRecognitionModelIdentifier.fromLanguageTag("en-US") ?: return@runCatching null
+            DigitalInkRecognitionModel.builder(id).build()
+        }.getOrNull()
+    }
+
+    suspend fun isOfflineInkModelReady(): Boolean = withContext(Dispatchers.IO) {
+        val model = englishModel ?: return@withContext false
+        suspendCancellableCoroutine { cont ->
+            RemoteModelManager.getInstance()
+                .isModelDownloaded(model)
+                .addOnSuccessListener { downloaded ->
+                    if (cont.isActive) cont.resume(downloaded == true)
+                }
+                .addOnFailureListener {
+                    if (cont.isActive) cont.resume(false)
+                }
+        }
+    }
+
+    suspend fun ensureOfflineInkModelDownloaded(): Boolean = withContext(Dispatchers.IO) {
+        val model = englishModel ?: return@withContext false
+        if (isOfflineInkModelReady()) return@withContext true
+        suspendCancellableCoroutine { cont ->
+            RemoteModelManager.getInstance()
+                .download(model, DownloadConditions.Builder().build())
+                .addOnSuccessListener {
+                    if (cont.isActive) cont.resume(true)
+                }
+                .addOnFailureListener {
+                    if (cont.isActive) cont.resume(false)
+                }
+        }
+    }
+
+    suspend fun recognizeHandwriting(
+        strokes: List<Stroke>,
+        allowDownload: Boolean = true,
+    ): HandwritingOcrResult = withContext(Dispatchers.IO) {
+        val penStrokes = strokes.filterNot { HighlighterLayerRenderer.isHighlighterStroke(it) }
+        if (penStrokes.isEmpty()) {
+            return@withContext HandwritingOcrResult(
+                bestText = "",
+                candidates = emptyList(),
+                statusMessage = "No handwriting strokes selected",
+                success = false,
+            )
+        }
+        val model = englishModel ?: return@withContext HandwritingOcrResult(
+            bestText = "",
+            candidates = emptyList(),
+            statusMessage = "Offline ink recognizer unavailable on this device",
+            success = false,
+        )
+
+        val ready = if (allowDownload) ensureOfflineInkModelDownloaded() else isOfflineInkModelReady()
+        if (!ready) {
+            return@withContext HandwritingOcrResult(
+                bestText = "",
+                candidates = emptyList(),
+                statusMessage = "Connect to Wi-Fi/internet once to download the 20MB offline handwriting model, or type below.",
+                success = false,
+            )
+        }
+
+        val inkBuilder = Ink.builder()
+        val scratch = StrokeInput()
+        var runningTimeMs = 1000L
+        var addedStrokes = 0
+
+        for (st in penStrokes) {
+            val n = st.inputs.size
+            if (n == 0) continue
+            val sb = Ink.Stroke.builder()
+            var strokeStartT = -1L
+            var lastPointT = runningTimeMs
+            for (i in 0 until n) {
+                st.inputs.populate(i, scratch)
+                val rel = scratch.elapsedTimeMillis.coerceAtLeast(0L)
+                if (strokeStartT < 0L) strokeStartT = rel
+                val t = runningTimeMs + (rel - strokeStartT).coerceAtLeast(0L)
+                lastPointT = max(lastPointT + 1L, t)
+                sb.addPoint(Ink.Point.create(scratch.x, scratch.y, lastPointT))
+            }
+            inkBuilder.addStroke(sb.build())
+            runningTimeMs = lastPointT + 180L
+            addedStrokes++
+        }
+
+        if (addedStrokes == 0) {
+            return@withContext HandwritingOcrResult(
+                bestText = "",
+                candidates = emptyList(),
+                statusMessage = "Selected strokes had no ink points",
+                success = false,
+            )
+        }
+
+        val ink = inkBuilder.build()
+        val recognizer = DigitalInkRecognition.getClient(
+            DigitalInkRecognizerOptions.builder(model).build(),
+        )
+
+        try {
+            suspendCancellableCoroutine { cont ->
+                recognizer.recognize(ink)
+                    .addOnSuccessListener { result ->
+                        val cands = result.candidates
+                            .map { it.text.trim() }
+                            .filter { it.isNotBlank() }
+                            .distinct()
+                        val best = cands.firstOrNull().orEmpty()
+                        val msg = if (best.isNotBlank()) {
+                            "Recognized offline (${penStrokes.size} strokes) • Tap any suggestion or edit below"
+                        } else {
+                            "Could not read strokes clearly — edit or type below"
+                        }
+                        if (cont.isActive) {
+                            cont.resume(
+                                HandwritingOcrResult(
+                                    bestText = best,
+                                    candidates = cands.take(5),
+                                    statusMessage = msg,
+                                    success = best.isNotBlank(),
+                                ),
+                            )
+                        }
+                    }
+                    .addOnFailureListener { err ->
+                        if (cont.isActive) {
+                            cont.resume(
+                                HandwritingOcrResult(
+                                    bestText = "",
+                                    candidates = emptyList(),
+                                    statusMessage = "Recognition failed: ${err.localizedMessage ?: "try again or type below"}",
+                                    success = false,
+                                ),
+                            )
+                        }
+                    }
+            }
+        } finally {
+            runCatching { recognizer.close() }
+        }
+    }
 
     fun listLoadedModels(): List<File> =
         modelsDir.listFiles()?.filter { it.isFile && it.name.endsWith(".onnx", ignoreCase = true) }?.sortedBy { it.name }.orEmpty()

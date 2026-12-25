@@ -170,13 +170,19 @@ class DriveSyncManager(private val context: Context) {
             val url = URL("https://www.googleapis.com/drive/v3/files/$folderId?fields=id,trashed,mimeType")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
+                connectTimeout = 20_000
+                readTimeout = 30_000
                 setRequestProperty("Authorization", "Bearer $accessToken")
             }
-            if (conn.responseCode !in 200..299) return@runCatching false
-            val body = conn.inputStream.bufferedReader().readText()
-            val obj = JSONObject(body)
-            !obj.optBoolean("trashed", false) &&
-                obj.optString("mimeType") == "application/vnd.google-apps.folder"
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching false
+                val body = conn.inputStream.bufferedReader().readText()
+                val obj = JSONObject(body)
+                !obj.optBoolean("trashed", false) &&
+                    obj.optString("mimeType") == "application/vnd.google-apps.folder"
+            } finally {
+                conn.disconnect()
+            }
         }.getOrDefault(false)
     }
 
@@ -418,19 +424,25 @@ class DriveSyncManager(private val context: Context) {
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
+            connectTimeout = 20_000
+            readTimeout = 30_000
             setRequestProperty("Authorization", "Bearer $accessToken")
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
         }
-        val body = JSONObject().apply {
-            put("name", name)
-            put("mimeType", "application/vnd.google-apps.folder")
-            if (parentId != null) {
-                put("parents", JSONArray().put(parentId))
+        try {
+            val body = JSONObject().apply {
+                put("name", name)
+                put("mimeType", "application/vnd.google-apps.folder")
+                if (parentId != null) {
+                    put("parents", JSONArray().put(parentId))
+                }
             }
+            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val response = readResponseOrThrow(conn, "Create folder $name")
+            return JSONObject(response).getString("id")
+        } finally {
+            conn.disconnect()
         }
-        conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-        val response = readResponseOrThrow(conn, "Create folder $name")
-        return JSONObject(response).getString("id")
     }
 
     private fun findFileOrFolderId(
@@ -439,7 +451,7 @@ class DriveSyncManager(private val context: Context) {
         isFolder: Boolean,
         parentId: String?,
     ): String? {
-        val escapedName = name.replace("'", "\\'")
+        val escapedName = name.replace("\\", "\\\\").replace("'", "\\'")
         val clauses = mutableListOf(
             "name = '$escapedName'",
             "trashed = false",
@@ -456,12 +468,18 @@ class DriveSyncManager(private val context: Context) {
         val url = URL("https://www.googleapis.com/drive/v3/files?q=$q&orderBy=createdTime%20asc&fields=files(id,name,modifiedTime)&pageSize=5")
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
+            connectTimeout = 20_000
+            readTimeout = 30_000
             setRequestProperty("Authorization", "Bearer $accessToken")
         }
-        val response = readResponseOrThrow(conn, "Search $name")
-        val files = JSONObject(response).optJSONArray("files") ?: return null
-        if (files.length() == 0) return null
-        return files.getJSONObject(0).getString("id")
+        try {
+            val response = readResponseOrThrow(conn, "Search $name")
+            val files = JSONObject(response).optJSONArray("files") ?: return null
+            if (files.length() == 0) return null
+            return files.getJSONObject(0).getString("id")
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun uploadOrUpdateFile(
@@ -485,47 +503,59 @@ class DriveSyncManager(private val context: Context) {
                 setRequestProperty("X-HTTP-Method-Override", "PATCH")
             }
             doOutput = true
+            connectTimeout = 20_000
+            readTimeout = 90_000
             setRequestProperty("Authorization", "Bearer $accessToken")
             setRequestProperty("Content-Type", "multipart/related; boundary=$boundary")
             setChunkedStreamingMode(64 * 1024)
         }
 
-        val metadata = JSONObject().apply {
-            put("name", fileName)
-            put("mimeType", mimeType)
-            if (existingId == null) {
-                put("parents", JSONArray().put(folderId))
+        try {
+            val metadata = JSONObject().apply {
+                put("name", fileName)
+                put("mimeType", mimeType)
+                if (existingId == null) {
+                    put("parents", JSONArray().put(folderId))
+                }
             }
-        }
 
-        BufferedOutputStream(conn.outputStream).use { out ->
-            out.write("--$boundary\r\n".toByteArray())
-            out.write("Content-Type: application/json; charset=UTF-8\r\n\r\n".toByteArray())
-            out.write(metadata.toString().toByteArray(Charsets.UTF_8))
-            out.write("\r\n--$boundary\r\n".toByteArray())
-            out.write("Content-Type: $mimeType\r\n\r\n".toByteArray())
-            file.inputStream().use { input -> input.copyTo(out) }
-            out.write("\r\n--$boundary--\r\n".toByteArray())
-            out.flush()
-        }
+            BufferedOutputStream(conn.outputStream).use { out ->
+                out.write("--$boundary\r\n".toByteArray())
+                out.write("Content-Type: application/json; charset=UTF-8\r\n\r\n".toByteArray())
+                out.write(metadata.toString().toByteArray(Charsets.UTF_8))
+                out.write("\r\n--$boundary\r\n".toByteArray())
+                out.write("Content-Type: $mimeType\r\n\r\n".toByteArray())
+                file.inputStream().use { input -> input.copyTo(out) }
+                out.write("\r\n--$boundary--\r\n".toByteArray())
+                out.flush()
+            }
 
-        val response = readResponseOrThrow(conn, "Upload $fileName")
-        return JSONObject(response).getString("id")
+            val response = readResponseOrThrow(conn, "Upload $fileName")
+            return JSONObject(response).getString("id")
+        } finally {
+            conn.disconnect()
+        }
     }
 
     private fun downloadFile(accessToken: String, fileId: String, destFile: File) {
         val url = URL("https://www.googleapis.com/drive/v3/files/$fileId?alt=media")
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
+            connectTimeout = 20_000
+            readTimeout = 90_000
             setRequestProperty("Authorization", "Bearer $accessToken")
         }
-        val code = conn.responseCode
-        if (code !in 200..299) {
-            val err = conn.errorStream?.bufferedReader()?.readText().orEmpty()
-            error("Drive download failed ($code): $err")
-        }
-        conn.inputStream.use { input ->
-            FileOutputStream(destFile).use { out -> input.copyTo(out) }
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val err = conn.errorStream?.bufferedReader()?.readText().orEmpty()
+                error("Drive download failed ($code): $err")
+            }
+            conn.inputStream.use { input ->
+                FileOutputStream(destFile).use { out -> input.copyTo(out) }
+            }
+        } finally {
+            conn.disconnect()
         }
     }
 

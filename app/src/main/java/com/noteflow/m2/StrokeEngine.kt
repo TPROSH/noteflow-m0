@@ -440,6 +440,42 @@ object ShapeRecognizer {
 
 object LassoEngine {
 
+    /**
+     * Detects a deliberate closed lasso loop drawn with the Pen when Circle-to-Lasso is enabled.
+     * Uses strict size/length/closure thresholds so normal letters like 'o', '0', or 'a' are never intercepted.
+     */
+    fun detectCircleLassoPolygon(stroke: Stroke): List<Offset>? {
+        val inputs = stroke.inputs
+        if (inputs.size < 14) return null
+        val scratch = StrokeInput()
+        val pts = ArrayList<Offset>(inputs.size)
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        var pathLen = 0f
+        for (i in 0 until inputs.size) {
+            inputs.populate(i, scratch)
+            val p = Offset(scratch.x, scratch.y)
+            if (pts.isNotEmpty()) {
+                val prev = pts.last()
+                pathLen += hypot(p.x - prev.x, p.y - prev.y)
+            }
+            pts.add(p)
+            if (p.x < minX) minX = p.x
+            if (p.y < minY) minY = p.y
+            if (p.x > maxX) maxX = p.x
+            if (p.y > maxY) maxY = p.y
+        }
+        val width = maxX - minX
+        val height = maxY - minY
+        val maxDim = max(width, height)
+        if (width < 72f || height < 72f || pathLen < 220f) return null
+        val closeDist = hypot(pts.last().x - pts.first().x, pts.last().y - pts.first().y)
+        if (closeDist > maxDim * 0.38f) return null
+        return pts
+    }
+
     fun isPointInPolygon(pt: Offset, polygon: List<Offset>): Boolean {
         if (polygon.size < 3) return false
         var inside = false
