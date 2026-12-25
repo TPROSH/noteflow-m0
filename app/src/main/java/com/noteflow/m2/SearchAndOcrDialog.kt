@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -55,7 +54,7 @@ import kotlinx.coroutines.launch
 
 @Composable
 fun SearchAndOcrDialog(
-    initialTab: Int, // 0 = FTS5 Search, 1 = Page OCR & Math LaTeX
+    initialTab: Int,
     activePage: NotebookPage,
     activePageIndex: Int,
     activePageStrokes: List<Stroke>,
@@ -148,7 +147,7 @@ fun SearchAndOcrDialog(
                             text = if (searchQuery.isBlank()) {
                                 "No pages indexed yet. Switch to 'OCR & Math LaTeX' to scan or tag your current page."
                             } else {
-                                "No matches found for "$searchQuery"."
+                                "No matches found for \"$searchQuery\"."
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -274,7 +273,7 @@ fun SearchAndOcrDialog(
                         OutlinedTextField(
                             value = latexText,
                             onValueChange = { latexText = it },
-                            label = { Text("LaTeX Equations (e.g. \frac{a}{b} = \theta^2)") },
+                            label = { Text("LaTeX Equations (e.g. \\frac{a}{b} = \\theta^2)") },
                             trailingIcon = {
                                 IconButton(
                                     onClick = { clipboard.setText(AnnotatedString(latexText)) },
@@ -313,7 +312,7 @@ fun SearchAndOcrDialog(
                                     scope.launch {
                                         val combinedTags = (
                                             OfflineOcrEngine.extractTags("$tagsText $recognizedText") +
-                                                tagsText.split(Regex("[,\s]+")).map { it.removePrefix("#").trim().lowercase() }
+                                                tagsText.split(Regex("[,\\s]+")).map { it.removePrefix("#").trim().lowercase() }
                                             ).filter { it.isNotBlank() }.distinct()
                                         val links = OfflineOcrEngine.extractBacklinks(recognizedText)
                                         searchDb.upsertPage(

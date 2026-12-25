@@ -1,5 +1,11 @@
 package com.noteflow.m2
 
+import android.graphics.Path
+
+import android.graphics.Paint
+
+import android.graphics.Canvas
+
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color

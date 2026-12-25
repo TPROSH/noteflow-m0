@@ -33,9 +33,8 @@ data class OnnxModelInfo(
 /**
  * 100% Offline Handwriting & Math-to-LaTeX Engine (M4):
  * - Tier 1 (Zero-download built-in): Geometric stroke line/word clustering + math structure detector
- *   (fraction bars, exponents, equal signs, radicals) + plain-math-to-LaTeX formatter.
- * - Tier 2 (Pluggable Open-Source ONNX Runtime 1.20.0): Load any local .onnx model
- *   (e.g. RapidLaTeXOCR or all-MiniLM-L6-v2) directly from device storage with zero cloud calls.
+ *   (fraction bars, equal signs) + plain-math-to-LaTeX formatter.
+ * - Tier 2 (Pluggable Open-Source ONNX Runtime 1.20.0): Load any local .onnx model directly from storage.
  */
 class OfflineOcrEngine(private val context: Context) {
 
@@ -54,7 +53,6 @@ class OfflineOcrEngine(private val context: Context) {
                 FileOutputStream(dest).use { out -> input.copyTo(out) }
             } ?: error("Cannot read selected .onnx model file")
 
-            // Validate immediately using open-source Microsoft ONNX Runtime (MIT)
             val env = OrtEnvironment.getEnvironment()
             val opts = OrtSession.SessionOptions()
             val session = env.createSession(dest.absolutePath, opts)
@@ -84,7 +82,6 @@ class OfflineOcrEngine(private val context: Context) {
         }
 
         val boxes = strokes.mapNotNull { strokeBounds(it) }
-        // Group strokes into horizontal writing lines
         val sortedByY = boxes.sortedBy { it.centerY() }
         val lines = mutableListOf<MutableList<RectF>>()
         for (b in sortedByY) {
@@ -96,7 +93,6 @@ class OfflineOcrEngine(private val context: Context) {
             if (match != null) match += b else lines += mutableListOf(b)
         }
 
-        // Detect math structures (horizontal fraction bars with strokes directly above & below, equal signs)
         var fractionCount = 0
         var equalCount = 0
         for (i in boxes.indices) {
@@ -127,7 +123,7 @@ class OfflineOcrEngine(private val context: Context) {
 
         val mathRegions = fractionCount + equalCount
         val latexHint = buildString {
-            if (fractionCount > 0) append("\frac{a}{b}")
+            if (fractionCount > 0) append("\\frac{a}{b}")
             if (equalCount > 0) {
                 if (isNotEmpty()) append(" = ") else append("y = f(x)")
             }
@@ -168,59 +164,55 @@ class OfflineOcrEngine(private val context: Context) {
                 .toList()
 
         fun extractBacklinks(text: String): List<String> =
-            Regex("\[\[([^\]]{1,60})\]\]")
+            Regex("\\[\\[([^\\]]{1,60})\\]\\]")
                 .findAll(text)
                 .map { it.groupValues[1].trim() }
                 .filter { it.isNotBlank() }
                 .distinct()
                 .toList()
 
-        /**
-         * Converts typed/recognized plain math shorthand into clean LaTeX offline.
-         * Example: "int_0^pi sin(x)/x dx <= theta^2" -> "\int_0^\pi rac{\sin(x)}{x} dx \le 	heta^2"
-         */
         fun convertPlainMathToLatex(raw: String): String {
             var out = raw.trim()
             if (out.isEmpty()) return ""
-            // Simple fraction pattern: (expr)/(expr) or a/b
-            out = Regex("\(([^()]+)\)/\(([^()]+)\)").replace(out) { m ->
+            out = Regex("\\(([^()]+)\\)/\\(([^()]+)\\)").replace(out) { m ->
                 "\\frac{${m.groupValues[1]}}{${m.groupValues[2]}}"
             }
-            out = Regex("([a-zA-Z0-9_]+)\s*/\s*([a-zA-Z0-9_]+)").replace(out) { m ->
+            out = Regex("([a-zA-Z0-9_]+)\\s*/\\s*([a-zA-Z0-9_]+)").replace(out) { m ->
                 "\\frac{${m.groupValues[1]}}{${m.groupValues[2]}}"
             }
-            out = Regex("sqrt\(([^()]+)\)").replace(out) { m ->
+            out = Regex("sqrt\\(([^()]+)\\)").replace(out) { m ->
                 "\\sqrt{${m.groupValues[1]}}"
             }
-            val replacements = listOf(
+            val literalReplacements = listOf(
                 "<=" to "\\le ",
                 ">=" to "\\ge ",
                 "!=" to "\\ne ",
                 "->" to "\\rightarrow ",
                 "=>" to "\\Rightarrow ",
                 "+-" to "\\pm ",
-                "\bint\b" to "\\int",
-                "\bsum\b" to "\\sum",
-                "\bpi\b" to "\\pi",
-                "\btheta\b" to "\\theta",
-                "\balpha\b" to "\\alpha",
-                "\bbeta\b" to "\\beta",
-                "\bomega\b" to "\\omega",
-                "\bdelta\b" to "\\Delta",
-                "\binfty\b" to "\\infty",
-                "\bsin\b" to "\\sin",
-                "\bcos\b" to "\\cos",
-                "\btan\b" to "\\tan",
-                "\blog\b" to "\\log",
             )
-            for ((pat, rep) in replacements) {
-                out = if (pat.startsWith("\b")) {
-                    Regex(pat).replace(out, rep)
-                } else {
-                    out.replace(pat, rep)
-                }
+            for ((pat, rep) in literalReplacements) {
+                out = out.replace(pat, rep)
             }
-            return out.replace(Regex("\s+"), " ").trim()
+            val wordReplacements = listOf(
+                "\\bint\\b" to "\\int",
+                "\\bsum\\b" to "\\sum",
+                "\\bpi\\b" to "\\pi",
+                "\\btheta\\b" to "\\theta",
+                "\\balpha\\b" to "\\alpha",
+                "\\bbeta\\b" to "\\beta",
+                "\\bomega\\b" to "\\omega",
+                "\\bdelta\\b" to "\\Delta",
+                "\\binfty\\b" to "\\infty",
+                "\\bsin\\b" to "\\sin",
+                "\\bcos\\b" to "\\cos",
+                "\\btan\\b" to "\\tan",
+                "\\blog\\b" to "\\log",
+            )
+            for ((pat, rep) in wordReplacements) {
+                out = Regex(pat).replace(out) { rep }
+            }
+            return out.replace(Regex("\\s+"), " ").trim()
         }
 
         private fun strokeBounds(stroke: Stroke): RectF? {

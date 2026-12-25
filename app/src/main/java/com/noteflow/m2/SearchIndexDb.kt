@@ -28,8 +28,7 @@ data class SearchHit(
 )
 
 /**
- * 100% Offline SQLite FTS5 full-text search index & metadata database for Noteflow M4/M5.
- * Uses Android's built-in SQLite FTS5 engine (zero cloud calls, zero extra dependencies).
+ * 100% Offline SQLite FTS5 full-text search index & metadata database for Noteflow M4.
  */
 class SearchIndexDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION) {
 
@@ -150,15 +149,14 @@ class SearchIndexDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
             }
         }
 
-        // Build safe FTS5 prefix query from alphanumeric/hashtag tokens
         val tokens = cleaned
             .replace("#", "")
-            .split(Regex("\s+"))
-            .map { it.replace(Regex("[^a-zA-Z0-9_\\]"), "") }
+            .split(Regex("\\s+"))
+            .map { it.replace(Regex("[^a-zA-Z0-9_]"), "") }
             .filter { it.isNotBlank() }
 
         if (tokens.isEmpty()) return@withContext emptyList()
-        val ftsQuery = tokens.joinToString(" ") { ""$it"*" }
+        val ftsQuery = tokens.joinToString(" ") { "\"$it\"*" }
 
         val results = mutableListOf<SearchHit>()
         runCatching {
@@ -189,7 +187,6 @@ class SearchIndexDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
                 }
             }
         }.onFailure {
-            // Safe LIKE fallback if query has special math syntax like rac or ^2
             val likeArg = "%$cleaned%"
             readableDatabase.rawQuery(
                 """
