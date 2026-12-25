@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -133,7 +134,7 @@ fun ConvertSelectionDialog(
         Surface(
             shape = RoundedCornerShape(22.dp),
             tonalElevation = 10.dp,
-            modifier = Modifier.width(560.dp),
+            modifier = Modifier.fillMaxWidth(0.94f).widthIn(max = 560.dp),
         ) {
             Column(
                 modifier = Modifier.padding(18.dp),

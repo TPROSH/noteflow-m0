@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -577,7 +578,7 @@ fun LibraryHomeScreen(
                 Surface(
                     shape = RoundedCornerShape(22.dp),
                     tonalElevation = 10.dp,
-                    modifier = Modifier.width(420.dp),
+                    modifier = Modifier.fillMaxWidth(0.94f).widthIn(max = 440.dp),
                 ) {
                     Column(
                         modifier = Modifier.padding(20.dp),

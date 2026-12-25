@@ -45,6 +45,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -804,14 +805,32 @@ fun M2NotebookScreen(
         ((rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L)).toInt()
     }
 
+    // Orientation & device-independent logical page size + auto-fit scale:
+    // Guarantees the entire page fits cleanly in Portrait, Landscape, phones, and any tablet size!
+    val logicalPageWidth = remember(activePage.id, activePage.coordWidth, canvasSize.width) {
+        if (activePage.coordWidth > 100f) activePage.coordWidth else canvasSize.width.toFloat().coerceAtLeast(1f)
+    }
+    val logicalPageHeight = remember(activePage.id, activePage.coordHeight, canvasSize.height) {
+        if (activePage.coordHeight > 100f) activePage.coordHeight else canvasSize.height.toFloat().coerceAtLeast(1f)
+    }
+    val baseFitScale = remember(logicalPageWidth, logicalPageHeight, canvasSize) {
+        if (canvasSize.width > 0 && canvasSize.height > 0) {
+            min(
+                canvasSize.width.toFloat() / logicalPageWidth,
+                canvasSize.height.toFloat() / logicalPageHeight,
+            ).coerceIn(0.2f, 4.0f)
+        } else {
+            1f
+        }
+    }
+
     fun screenToPageCoords(screenOffset: Offset): Offset {
-        val cw = canvasSize.width.toFloat().coerceAtLeast(1f)
-        val ch = canvasSize.height.toFloat().coerceAtLeast(1f)
-        val cx = cw / 2f
-        val cy = ch / 2f
+        val vw = canvasSize.width.toFloat().coerceAtLeast(1f)
+        val vh = canvasSize.height.toFloat().coerceAtLeast(1f)
+        val effScale = (baseFitScale * animatedScale).coerceAtLeast(0.05f)
         return Offset(
-            x = (screenOffset.x - panOffset.x - cx) / animatedScale + cx,
-            y = (screenOffset.y - panOffset.y - cy) / animatedScale + cy,
+            x = (screenOffset.x - panOffset.x - vw / 2f) / effScale + logicalPageWidth / 2f,
+            y = (screenOffset.y - panOffset.y - vh / 2f) / effScale + logicalPageHeight / 2f,
         )
     }
 
@@ -1246,7 +1265,7 @@ fun M2NotebookScreen(
                         .clipToBounds()
                         .zIndex(0f)
                         .onGloballyPositioned { coords -> onCanvasTopYChanged(coords.positionInWindow().y) }
-                        .onSizeChanged { canvasSize = it }
+                        .onSizeChanged { newSz -> if (canvasSize != IntSize.Zero && (canvasSize.width > canvasSize.height) != (newSz.width > newSz.height)) { panOffset = Offset.Zero }; canvasSize = newSz }
                         .background(if (manifest.darkMode) Color(0xFF000000) else Color(0xFFCFD8DC))
                         // UNIFIED FINGER GESTURE LAYER (PointerEventPass.Initial):
                         // - Stylus passes untouched to Ink / Eraser / Laser / Lasso
@@ -1358,13 +1377,17 @@ fun M2NotebookScreen(
                         label = "canvasRot",
                     )
 
-                    // Zoomed + Panned + Rotated Page Surface
+                    // Zoomed + Panned + Rotated Page Surface (fits full page across Portrait/Landscape & all screens)
+                    val pageWdp = with(density) { logicalPageWidth.toDp() }
+                    val pageHdp = with(density) { logicalPageHeight.toDp() }
+                    val effectiveScale = baseFitScale * animatedScale
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
+                            .align(Alignment.Center)
+                            .requiredSize(width = pageWdp, height = pageHdp)
                             .graphicsLayer {
-                                scaleX = animatedScale
-                                scaleY = animatedScale
+                                scaleX = effectiveScale
+                                scaleY = effectiveScale
                                 translationX = panOffset.x
                                 translationY = panOffset.y
                                 rotationZ = animatedRotation
@@ -2704,12 +2727,10 @@ fun M2NotebookScreen(
                                 val prev = searchDb.getPage(pid)
                                 val combinedText = listOfNotNull(prev?.recognizedText?.takeIf { it.isNotBlank() }, displayText)
                                     .distinct()
-                                    .joinToString("
-")
+                                    .joinToString("\n")
                                 val combinedLatex = listOfNotNull(prev?.latexEquations?.takeIf { it.isNotBlank() }, latexSource.takeIf { it.isNotBlank() })
                                     .distinct()
-                                    .joinToString("
-")
+                                    .joinToString("\n")
                                 val tags = (prev?.tags.orEmpty() + OfflineOcrEngine.extractTags(combinedText)).distinct()
                                 val links = (prev?.backlinks.orEmpty() + OfflineOcrEngine.extractBacklinks(combinedText)).distinct()
                                 searchDb.upsertPage(

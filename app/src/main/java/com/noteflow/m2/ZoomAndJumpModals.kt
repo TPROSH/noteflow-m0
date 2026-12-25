@@ -223,7 +223,7 @@ fun ZoomPopoverOverlay(
                                 },
                                 modifier = Modifier.weight(1f),
                             ) {
-                                Text(label, style = MaterialTheme.typography.labelSmall)
+                                Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
                             }
                         }
                     }
