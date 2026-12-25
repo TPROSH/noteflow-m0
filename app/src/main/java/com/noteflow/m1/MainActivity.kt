@@ -1,4 +1,4 @@
-package com.noteflow.m0
+package com.noteflow.m1
 
 import android.os.Bundle
 import android.view.MotionEvent
@@ -7,38 +7,45 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 class MainActivity : ComponentActivity() {
 
     private var stylusOnlyMode by mutableStateOf(true)
-    private var canvasTopY by mutableStateOf(0f)
+    private var canvasTopY by mutableFloatStateOf(0f)
+    private var isOverlayOpen by mutableStateOf(false)
+    private var activeTool by mutableStateOf(ActiveTool.PEN)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
             MaterialTheme {
-                M0CanvasScreen(
+                M1NotebookScreen(
                     stylusOnlyMode = stylusOnlyMode,
                     onStylusOnlyToggle = { stylusOnlyMode = it },
                     onCanvasTopYChanged = { canvasTopY = it },
+                    onOverlayOpenChanged = { isOverlayOpen = it },
+                    onActiveToolChanged = { activeTool = it },
                 )
             }
         }
     }
 
     /**
-     * Hardware-level palm rejection for M0:
-     * When Palm Reject is ON, any finger/palm touch inside the canvas region (below the toolbar)
-     * is discarded before reaching Jetpack Ink, while Moto Pen Pro stylus events pass through
-     * untouched at full 144Hz.
+     * Hardware palm rejection:
+     * - Always lets finger touches through when a modal/Page Manager is open, or when
+     *   in Links/Hand mode, or when tapping the bottom-left status pill.
+     * - On the canvas in Pen/Eraser mode with Palm Reject ON, blocks finger/palm drags
+     *   so resting your palm creates 0 stray ink strokes, while Moto Pen Pro passes through at 144Hz.
      */
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (stylusOnlyMode && canvasTopY > 0f) {
-            val isInCanvas = ev.rawY >= canvasTopY
-            if (isInCanvas) {
+        if (stylusOnlyMode && !isOverlayOpen && activeTool != ActiveTool.HAND_LINK && canvasTopY > 0f) {
+            val bottomSafeZone = window.decorView.height - 130f
+            val isInDrawingZone = ev.rawY >= canvasTopY && ev.rawY <= bottomSafeZone
+            if (isInDrawingZone) {
                 var hasStylusPointer = false
                 for (i in 0 until ev.pointerCount) {
                     val toolType = ev.getToolType(i)

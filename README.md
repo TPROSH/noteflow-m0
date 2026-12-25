@@ -1,19 +1,19 @@
-# Noteflow M0 — Ink Feel & Planner PDF Proof-of-Concept
+# Noteflow M1 — Daily Usability, Hyperlinks, Zoom/Lock & Page Manager
 
-Built for **Motorola Moto Pad 60 Pro (Android 16 / API 36)** using 100% open-source Apache-2.0 libraries:
-- **Jetpack Ink 1.0.0** (`InProgressStrokes` + `CanvasStrokeRenderer` + `input-motionprediction`)
-- **Android 16 native `PdfRenderer`** with `getGotoLinks()` detection
-- **Hardware-level Palm Rejection** (blocks finger/palm touches on canvas while keeping toolbar finger-tappable)
+Built for **Motorola Moto Pad 60 Pro (Android 16 / API 36)** using 100% open-source Apache-2.0 libraries.
 
-## How to Build the APK on Your Tablet (Free, Zero Laptop)
+## What's New in M1
+- **Autosave & Crash Recovery:** Every stroke (serialized via `androidx.ink.storage`) and page edit writes atomically to local storage on pen-up.
+- **Undo / Redo:** Works across both drawing/erasing and Page Manager actions.
+- **Stroke Eraser:** Drag across strokes to erase cleanly with visual cursor feedback.
+- **Nearby-Page LRU Cache (`±2` pages):** Keeps 454-page planners fast and lightweight in RAM.
+- **Clickable PDF Hyperlinks:** Uses Android 16's native `PdfRenderer.Page.getGotoLinks()`. Switch to **Links** in the toolbar to tap `INDEX`, `JAN-DEC`, or `VIEW WEEK` and jump straight to the target page.
+- **Zoom-to-Fit, Frame Lock & Go-to-Page:** Bottom-left Notewise-style pill with spring zoom-to-fit, Frame Lock toggle, and bounded Go-to-Page validation (rejects `<= 0` or `> totalPages`).
+- **Notewise-Style Page Manager Grid:** Smooth animated thumbnail grid with Duplicate, Rotate 90°, Bookmark, Delete, and a `+` multi-position **Universal Import Pipeline** (New ruled page, Import PDF, Import Images with EXIF conversion — inserted *After current*, *Before current*, *First page*, or *Last page*).
 
-1. Open **github.com** in Chrome on your tablet and create a new repository (e.g. `noteflow-m0`).
-2. Extract `NoteflowM0.zip` on your tablet and upload the files (or open the repo in **GitHub Codespaces** in Chrome and drag-and-drop the zip, then `unzip NoteflowM0.zip && git add . && git commit -m "M0" && git push`).
-3. Open the **Actions** tab in your GitHub repo (either in Chrome or the GitHub Play Store app).
-4. Wait ~2-3 minutes for **Build Noteflow M0 APK** to turn green, then tap **Artifacts -> NoteflowM0-debug-apk** to download the zip containing `app-debug.apk`.
-5. Tap `app-debug.apk` on your Moto Pad 60 Pro to install and run the M0 Pass/Fail test!
-
-## M0 Pass/Fail Checklist
-- [ ] **Ink Lag:** Write quickly with Moto Pen Pro — strokes follow the pen tip smoothly at 144Hz.
-- [ ] **Palm Rejection:** Rest your full palm on the screen while writing — 0 stray dots.
-- [ ] **Planner PDF Load:** Tap **Open PDF**, pick `2027 Planner, Sunday Start, Blue Striped Cover.pdf`, flip to page 2 (Planner Dashboard), and check the `Links:` counter in the top bar (confirms Android 16 `getGotoLinks()` detects your planner's hyperlinks!).
+## M1 Pass/Fail Checklist
+- [ ] **Crash Recovery:** Write on a page, force-close Noteflow M1 from Recents, reopen — 100% of strokes and pages return.
+- [ ] **Hyperlinks:** Import `2027 Planner, Sunday Start, Blue Striped Cover.pdf`, switch to **Links**, tap `MAR` or `VIEW WEEK` — jumps to the exact page.
+- [ ] **Go-to-Page Validation:** Tap `Page X / N`, enter `-1` and `999` (both show red invalid-page error), then enter `2` (jumps to page 2).
+- [ ] **Zoom & Frame Lock:** Zoom to 150%, toggle **Locked**, verify canvas won't drift; tap **Zoom to Fit** to spring back to 100%.
+- [ ] **Page Manager & Multi-Position Import:** Open Grid view, duplicate a page, rotate 90°, bookmark it, and import an image at **First page** and **Last page**.

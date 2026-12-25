@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "NoteflowM0"
+rootProject.name = "NoteflowM1"
 include(":app")

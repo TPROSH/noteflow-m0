@@ -1,4 +1,4 @@
-name: Build Noteflow M0 APK
+name: Build Noteflow M1 APK
 
 on:
   push:
@@ -30,6 +30,6 @@ jobs:
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: NoteflowM0-debug-apk
+          name: NoteflowM1-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
